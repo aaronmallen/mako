@@ -9,10 +9,7 @@ use std::{
 use gpui_kit::{
   AnyElement, App, AppContext, ClickEvent, Context, Div, Entity, FocusHandle, Focusable, InteractiveElement,
   IntoElement, ParentElement, Rgba, Role, SharedString, StatefulInteractiveElement, Styled, TestSupportExt, Window,
-  component::input::{Input, InputState},
-  div, list,
-  prelude::FluentBuilder,
-  px, relative,
+  component::input::InputState, div, list, prelude::FluentBuilder, px, relative,
 };
 use mako_config::{Clock, SourceType};
 use mako_model::{Container, Look, Part, Port, Reach};
@@ -27,6 +24,7 @@ use crate::{
   scroll,
   ui::{
     button,
+    field::text_input,
     icon::{MEDIUM, dot},
     link, link_button, main_button,
     section::{Piece, piece},
@@ -341,7 +339,7 @@ impl Mako {
       .pb(px(4.0))
       .child(
         div()
-          .border_b_2()
+          .border_b_1()
           .border_color(palette.grid)
           .flex()
           .flex_wrap()
@@ -350,21 +348,15 @@ impl Mako {
           .px(px(20.0))
           .py(px(12.0))
           .child(
-            div()
-              .bg(palette.ground)
-              .border_2()
-              .border_color(palette.line)
-              .flex_1()
-              .min_w(palette.text_width(220.0))
-              .max_w_full()
-              .child(
-                Input::new(&lookup.find)
-                  .appearance(false)
-                  .aria_label("Search containers, images, programs, ports and hosts")
-                  .h(crate::widget::scaled(40.0))
-                  .min_h(px(40.0))
-                  .text_size(palette.text_size(20.0)),
-              ),
+            text_input(
+              &lookup.find,
+              "Search containers, images, programs, ports and hosts",
+              false,
+              palette,
+            )
+            .flex_1()
+            .max_w_full()
+            .min_w(palette.text_width(220.0)),
           )
           .when(has_words, |row| {
             row.child(
@@ -516,7 +508,7 @@ impl Mako {
     div()
       .id("lookup-less")
       .aria_label(title.clone())
-      .border_2()
+      .border_1()
       .border_color(palette.grid)
       .flex()
       .flex_col()
@@ -609,7 +601,7 @@ impl Mako {
             .id(SharedString::from(format!("lookup host {name}")))
             .aria_label(format!("{name}, {count}. {note}"))
             .aria_level(2)
-            .border_b_2()
+            .border_b_1()
             .border_color(palette.grid)
             .flex()
             .flex_wrap()

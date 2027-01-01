@@ -3,14 +3,9 @@
 use std::{cell::Cell, rc::Rc, sync::Arc};
 
 use gpui_kit::{
-  AnyElement, App, Context, Div, Entity, FocusHandle, InteractiveElement, IntoElement, ParentElement, Role,
-  SharedString, StatefulInteractiveElement, Styled, Task, TestSupportExt, Window,
-  base::A11yDisabledExt,
-  canvas,
-  component::input::{Input, InputState},
-  div, point,
-  prelude::FluentBuilder,
-  px, relative,
+  AnyElement, App, Context, FocusHandle, InteractiveElement, IntoElement, ParentElement, Role, SharedString,
+  StatefulInteractiveElement, Styled, Task, TestSupportExt, Window, base::A11yDisabledExt, canvas, div, point,
+  prelude::FluentBuilder, px, relative,
 };
 use mako_model::{CheckError, Edit, EditRefusal, Instruction, Item, ItemId, ListKind, Rule, ShownItem, Watching};
 use mako_monitor::{AskNow, ChangeNews, WatcherState};
@@ -19,7 +14,6 @@ use super::Page;
 use crate::{
   app::Mako,
   leave::Way,
-  palette::Palette,
   screens::Screen,
   ui::{self, Kind, button, button_of, notice::Tone},
 };
@@ -1091,40 +1085,6 @@ struct Words {
 /// Whether "Saved" has shown for long enough.
 pub const fn is_saved_over(at: i64, now: i64) -> bool {
   now - at >= SAVED
-}
-
-pub(super) fn labelled(label: &'static str, palette: &Palette) -> Div {
-  div()
-    .flex()
-    .flex_col()
-    .gap(px(6.0))
-    .min_w(px(0.0))
-    .child(div().text_color(palette.muted).child(label))
-}
-
-pub(super) fn text_box(
-  id: &'static str,
-  field: &Entity<InputState>,
-  label: &str,
-  is_wrong: bool,
-  is_locked: bool,
-  palette: &Palette,
-) -> impl IntoElement + Styled + use<> {
-  div()
-    .id(id)
-    .bg(palette.ground)
-    .border_2()
-    .border_color(if is_wrong { palette.warn } else { palette.line })
-    .child(
-      Input::new(field)
-        .appearance(false)
-        .aria_label(label.to_owned())
-        .disabled(is_locked)
-        .h(crate::widget::scaled(40.0))
-        .min_h(px(40.0))
-        .text_size(palette.text_size(19.0)),
-    )
-    .test_support()
 }
 
 /// Why a change could not go out, and what to do.

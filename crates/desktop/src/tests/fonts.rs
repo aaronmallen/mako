@@ -124,6 +124,7 @@ fn it_keeps_choices_set_outside_mako() {
   stage.open(Screen::Options);
   stage.turn_options(OptionsPage::Look);
   stage.wait("no fonts", |stage| stage.read(|mako| !mako.fonts.families.is_empty()));
+  stage.capture("options-outside");
   for key in ["font", "orb", "text_size"] {
     assert!(
       stage

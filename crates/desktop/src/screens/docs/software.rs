@@ -7,11 +7,8 @@ use std::{
 
 use gpui_kit::{
   AnyElement, App, AppContext, Context, Div, Entity, Focusable, InteractiveElement, IntoElement, ParentElement, Role,
-  SharedString, StatefulInteractiveElement, Styled, TestSupportExt, Window,
-  component::input::{Input, InputState},
-  div,
-  prelude::FluentBuilder,
-  px, relative,
+  SharedString, StatefulInteractiveElement, Styled, TestSupportExt, Window, component::input::InputState, div,
+  prelude::FluentBuilder, px, relative,
 };
 use mako_config::SourceType;
 use mako_model::{Look, Package, Source};
@@ -23,7 +20,7 @@ use crate::{
   format,
   long_page::{self, LongPage},
   palette::Palette,
-  ui::empty::empty,
+  ui::{empty::empty, field::text_input},
   widget::{button, heading, panel_header},
 };
 
@@ -92,7 +89,7 @@ impl Mako {
     head
       .child(
         div()
-          .border_b_2()
+          .border_b_1()
           .border_color(palette.grid)
           .flex()
           .flex_wrap()
@@ -103,21 +100,10 @@ impl Mako {
           .py(px(12.0))
           .child(div().text_color(palette.muted).child("Find by name"))
           .child(
-            div()
-              .bg(palette.ground)
-              .border_2()
-              .border_color(palette.line)
+            text_input(&software.find, "Find by name", false, palette)
               .flex_1()
               .max_w(palette.text_width(420.0))
-              .min_w(palette.text_width(220.0))
-              .child(
-                Input::new(&software.find)
-                  .appearance(false)
-                  .aria_label("Find by name")
-                  .h(crate::widget::scaled(40.0))
-                  .min_h(px(40.0))
-                  .text_size(palette.text_size(19.0)),
-              ),
+              .min_w(palette.text_width(220.0)),
           )
           .child(
             div()

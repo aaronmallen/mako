@@ -19,7 +19,7 @@ use mako_model::{
 use mako_monitor::{NameProblem, check_names, propose_names};
 
 use super::{
-  form::{Back, Base, Fields, Form, Part, labelled, text_box},
+  form::{Back, Base, Fields, Form, Part},
   said,
   ticks::{Choice, Ticks},
   words,
@@ -28,7 +28,10 @@ use crate::{
   app::Mako,
   format,
   palette::Palette,
-  ui::{self, button},
+  ui::{
+    self, button,
+    field::{field, named, text_input},
+  },
   widget::heading,
 };
 
@@ -867,7 +870,7 @@ impl RuleFields {
         }))
         .test_support()
     });
-    labelled(title, palette).child(div().flex().child(ui::choices(buttons, draft.is_locked, palette)))
+    named(title, palette).child(div().flex().child(ui::choices(buttons, draft.is_locked, palette)))
   }
 
   fn destinations(&self, draft: &Draft, mako: &Mako, cx: &Context<Mako>) -> Div {
@@ -909,7 +912,7 @@ impl RuleFields {
       .test_support()
       .track_focus(add)
       .a11y_disabled(!can_add);
-    labelled("Destinations", palette)
+    named("Destinations", palette)
       .child(list)
       .child(div().flex().child(add))
       .children(
@@ -1181,24 +1184,18 @@ impl Fields for RuleFields {
           .typed_elsewhere(cx)
           .map(|note| said("rule-typed", note, palette.muted, Role::Label)),
       )
-      .child(
-        labelled("Name", palette)
-          .child(
-            text_box(
-              "rule-name",
-              &draft.name,
-              "Name of the rule",
-              name.is_some(),
-              draft.is_locked,
-              palette,
-            )
-            .max_w(palette.text_width(560.0)),
-          )
-          .children(name.map(|error| said("rule-name-error", error.clone(), palette.warn, Role::Alert)))
-          .when(is_filled && draft.id.is_none(), |field| {
-            field.child(said("rule-name-hint", name_hint, palette.muted, Role::Label))
-          }),
-      )
+      .child(field(
+        "rule-name",
+        "Name",
+        div()
+          .id("rule-name")
+          .max_w(palette.text_width(560.0))
+          .child(text_input(&draft.name, "Name of the rule", draft.is_locked, palette).wrong(name.is_some()))
+          .test_support(),
+        name.map(|error| error.clone().into()),
+        (is_filled && draft.id.is_none()).then(|| name_hint.into()),
+        palette,
+      ))
       .child(self.hosts(draft, mako, cx))
       .child(self.destinations(draft, mako, cx))
       .children(
@@ -1317,30 +1314,28 @@ fn number_field(
   } else {
     None
   };
-  labelled(label, palette)
+  let input = div()
+    .flex()
+    .flex_wrap()
+    .gap(px(10.0))
+    .items_center()
     .child(
       div()
-        .flex()
-        .gap(px(10.0))
-        .items_center()
-        .flex_wrap()
+        .id(id)
+        .w(palette.text_width(120.0))
         .child(
-          text_box(
-            id,
+          text_input(
             field,
-            spoken.as_deref().unwrap_or(label),
-            error.is_some(),
+            spoken.unwrap_or_else(|| label.to_owned()),
             draft.is_locked,
             palette,
           )
-          .w(palette.text_width(120.0)),
+          .wrong(error.is_some()),
         )
-        .child(div().text_color(palette.muted).child(after)),
+        .test_support(),
     )
-    .children(error.map(|error| {
-      let id = SharedString::from(format!("{id}-error"));
-      said(id, error.clone(), palette.warn, Role::Alert)
-    }))
+    .child(div().text_color(palette.muted).child(after));
+  ui::field::field(id, label, input, error.map(|error| error.clone().into()), None, palette)
 }
 
 /// The name that a rule gets until the user types one.

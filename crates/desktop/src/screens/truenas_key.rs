@@ -291,7 +291,7 @@ impl Mako {
         fields
           .child(
             row()
-              .child(self.field("TrueNAS username", None, &form.username))
+              .child(self.field("TrueNAS username", None, &form.username, cx))
               .child(self.secret_field("Password", None, "", &form.password, window, cx)),
           )
           .child(
@@ -318,6 +318,7 @@ impl Mako {
               "Key owner",
               Some("The TrueNAS account that owns the key. TrueNAS 27 needs the name to log in.".into()),
               &form.owner,
+              cx,
             )),
         )
       })
@@ -330,7 +331,7 @@ impl Mako {
         };
         fields.child(
           self
-            .field("Key owner", Some(hint.into()), &form.owner)
+            .field("Key owner", Some(hint.into()), &form.owner, cx)
             .max_w(palette.text_width(640.0)),
         )
       })
@@ -344,7 +345,7 @@ impl Mako {
           let hint = format!("From your authenticator app. {tries}.");
           fields.child(
             self
-              .field("Two-factor code", Some(hint.into()), &form.code)
+              .field("Two-factor code", Some(hint.into()), &form.code, cx)
               .max_w(palette.text_width(640.0)),
           )
         }

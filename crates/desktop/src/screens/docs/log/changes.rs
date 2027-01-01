@@ -12,6 +12,7 @@ use crate::{
   screens::agent_update::is_refused,
   scroll,
   ui::{
+    field::text_input,
     icon::{SMALL, dot},
     section::{Piece, piece},
   },
@@ -681,7 +682,7 @@ impl Mako {
           .gap(px(12.0))
           .px(px(20.0))
           .child(
-            field(&log.find, "Search every change log", palette)
+            text_input(&log.find, "Search every change log", false, palette)
               .flex_1()
               .min_w(palette.text_width(220.0))
               .max_w_full(),

@@ -5,7 +5,7 @@ use gpui_kit::{
 use mako_config::Gem;
 
 use super::*;
-use crate::{icon::orb::shades, palette::hex, scroll};
+use crate::{icon::orb::shades, palette::hex, scroll, ui::field::picker};
 
 pub(crate) struct Choices {
   custom: Entity<ColorPickerState>,
@@ -46,11 +46,14 @@ impl Mako {
     } else {
       self.orb.hint(chosen)
     };
-    let select = button("orb", format!("Color of the orb: {}", name(chosen)), palette)
-      .aria_expanded(open)
+    let picked = div()
+      .flex()
+      .gap(ui::gap::WORD)
+      .items_center()
       .child(dots(chosen, palette.line))
-      .child(name(chosen))
-      .child("▾")
+      .child(name(chosen));
+    let label = format!("Color of the orb: {}", name(chosen));
+    let select = picker("orb", label, picked, open, palette)
       .when(!outside, |button| {
         button.on_click(cx.listener(move |this, _, _, cx| {
           this.options.font.open = false;
@@ -61,6 +64,7 @@ impl Mako {
         }))
       })
       .test_support()
+      .when(outside, |button| ui::off(button, palette))
       .a11y_disabled(outside);
     let mut row = div().child(
       self

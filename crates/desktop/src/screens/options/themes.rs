@@ -7,7 +7,10 @@ use super::*;
 use crate::{
   palette::{Palette, hex},
   scroll,
-  ui::{self, Kind, button_of},
+  ui::{
+    self, Kind, button_of,
+    field::{named, picker, text_input},
+  },
 };
 
 enum Action {
@@ -171,21 +174,16 @@ impl Mako {
       let reason = issue.map_or_else(|| "is still being read".to_string(), |error| error.to_string());
       format!("The theme “{shown}” {reason}. Mako shows {own} until {until}.")
     });
-    let select = button(SharedString::from(key), format!("{label}: {shown}"), palette)
-      .focus_visible(|style| style.h_auto().whitespace_normal())
+    let select_label = format!("{label}: {shown}");
+    let picked = div()
+      .flex()
+      .gap(ui::gap::WORD)
+      .items_center()
+      .min_w(px(0.0))
+      .child(div().min_w(px(0.0)).child(shown))
+      .child(swatches(&preview, palette));
+    let select = picker(SharedString::from(key), select_label, picked, open && !outside, palette)
       .track_focus(&choices.select[usize::from(dark)])
-      .aria_expanded(open)
-      .max_w_full()
-      .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(shown.clone()).build(window, cx))
-      .child(
-        div()
-          .min_w(px(0.0))
-          .overflow_hidden()
-          .text_ellipsis()
-          .child(display(name)),
-      )
-      .child(swatches(&preview, palette))
-      .child("▾")
       .when(!outside, |button| {
         button.on_click(cx.listener(move |this, _, window, cx| {
           this.options.font.open = false;
@@ -205,6 +203,7 @@ impl Mako {
         }))
       })
       .test_support()
+      .when(outside, |button| ui::off(button, palette))
       .a11y_disabled(outside);
     let row = self.option_row(label, hint, palette.muted).child(select);
     let mut body = div().flex().flex_col().child(row);
@@ -239,14 +238,10 @@ impl Mako {
       let invalid = check_name(&name, choices.entries().iter().map(|file| file.name.as_str())).err();
       let label = format!("Name of the copy of {label}");
       body = body.child(
-        div()
-          .flex()
-          .flex_col()
-          .gap(px(6.0))
-          .px(px(20.0))
+        named(label.clone(), palette)
           .pb(px(8.0))
-          .child(label.clone())
-          .child(Input::new(&choices.name).aria_label(label).disabled(choices.busy)),
+          .px(px(20.0))
+          .child(text_input(&choices.name, label, choices.busy, palette).wrong(invalid.is_some())),
       );
       let blocked = choices.busy || invalid.is_some();
       if let Some(reason) = invalid {
@@ -572,11 +567,8 @@ impl Mako {
           menu.child(
             div()
               .id("theme-filter")
-              .child(
-                Input::new(&choices.filter)
-                  .aria_label("Narrow by name")
-                  .text_size(palette.text_size(19.0)),
-              )
+              .p(ui::gap::WORD)
+              .child(text_input(&choices.filter, "Narrow by name", false, palette))
               .test_support(),
           )
         })

@@ -13,7 +13,7 @@ use gpui_kit::{
     A11yDisabledExt,
     input::{IndentInline, InputEvent, OutdentInline, TextareaState},
   },
-  component::{input::Textarea, tooltip::Tooltip},
+  component::tooltip::Tooltip,
   div,
   prelude::FluentBuilder,
   px, relative,
@@ -31,7 +31,7 @@ use crate::{
   markdown::{Document, View},
   screens::Screen,
   scroll,
-  ui::{self, button, choice, empty::empty, link, main_button},
+  ui::{self, button, choice, empty::empty, field::text_area, link, main_button},
   updates::Action,
   widget::{heading, panel, panel_header},
 };
@@ -562,9 +562,6 @@ impl Mako {
           .px(px(20.0))
           .child(
             div()
-              .bg(palette.ground)
-              .border_2()
-              .border_color(palette.line)
               .when_some(palette.face.code, Styled::font_family)
               // Tab goes to the next button and types nothing.
               .capture_action(cx.listener(|_, _: &IndentInline, window, cx| {
@@ -575,15 +572,12 @@ impl Mako {
                 window.focus_prev(cx);
                 cx.stop_propagation();
               }))
-              .child(
-                Textarea::new(&edit.field)
-                  .appearance(false)
-                  .aria_label(format!("Notes of {name}, as Markdown"))
-                  .h(crate::widget::scaled(420.0))
-                  .min_h(px(420.0))
-                  .line_height(relative(1.4))
-                  .text_size(palette.text_size(20.0)),
-              ),
+              .child(text_area(
+                &edit.field,
+                format!("Notes of {name}, as Markdown"),
+                420.0,
+                palette,
+              )),
           )
           .into_any_element(),
       })

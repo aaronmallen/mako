@@ -17,7 +17,7 @@ use mako_model::{
 use mako_monitor::{NameProblem, check_names};
 
 use super::{
-  form::{Base, Fields, Form, Part, labelled, text_box},
+  form::{Base, Fields, Form, Part},
   said, words,
 };
 use crate::{
@@ -25,7 +25,11 @@ use crate::{
   format,
   palette::Palette,
   secret_field::{SecretField, SecretState, secret_input},
-  ui::{self, text_link},
+  ui::{
+    self,
+    field::{field, named, text_input},
+    text_link,
+  },
   widget::heading,
 };
 
@@ -84,26 +88,29 @@ impl DestinationFields {
         .flex_wrap()
         .gap(px(12.0))
         .child(
-          labelled("Name, not a secret", palette)
-            .w(palette.text_width(260.0))
-            .max_w_full()
-            .child(text_box(
-              "destination-form-header-name",
-              &draft.header_name,
-              "Name of the secret header",
-              errors.header_name.is_some(),
-              draft.is_locked,
-              palette,
-            ))
-            .children(
-              errors
-                .header_name
-                .clone()
-                .map(|error| said("destination-form-header-name-error", error, palette.warn, Role::Alert)),
-            ),
+          field(
+            "destination-form-header-name",
+            "Name, not a secret",
+            div()
+              .id("destination-form-header-name")
+              .child(
+                text_input(
+                  &draft.header_name,
+                  "Name of the secret header",
+                  draft.is_locked,
+                  palette,
+                )
+                .wrong(errors.header_name.is_some()),
+              )
+              .test_support(),
+            errors.header_name.clone().map(Into::into),
+            None,
+            palette,
+          )
+          .w(palette.text_width(260.0)),
         )
         .child(
-          labelled("Value, a secret", palette)
+          named("Value, a secret", palette)
             .flex_auto()
             .w(palette.text_width(260.0))
             .min_w(px(0.0))
@@ -111,14 +118,17 @@ impl DestinationFields {
             .child(
               div()
                 .id("destination-form-header-value")
-                .child(secret_input(
-                  &draft.header_value,
-                  "Value of the secret header".into(),
-                  SharedString::default(),
-                  palette,
-                  window,
-                  cx,
-                ))
+                .child(
+                  secret_input(
+                    &draft.header_value,
+                    "Value of the secret header".into(),
+                    SharedString::default(),
+                    palette,
+                    window,
+                    cx,
+                  )
+                  .wrong(errors.header_value.is_some()),
+                )
                 .test_support(),
             ),
         )
@@ -128,7 +138,7 @@ impl DestinationFields {
       .header_value
       .clone()
       .map(|error| said("destination-form-header-value-error", error, palette.warn, Role::Alert));
-    labelled("Secret header, if your server wants one", palette)
+    named("Secret header, if your server wants one", palette)
       .children(saved.map(|name| {
         said(
           "destination-form-header-saved",
@@ -163,7 +173,7 @@ impl DestinationFields {
       }))
       .test_support()
     });
-    labelled("Region of the PagerDuty account", palette).child(div().flex().child(ui::choices(
+    named("Region of the PagerDuty account", palette).child(div().flex().child(ui::choices(
       buttons,
       draft.is_locked,
       palette,
@@ -355,7 +365,7 @@ impl Fields for DestinationFields {
           ))
       }))
       .child(
-        labelled("Kind", palette)
+        named("Kind", palette)
           .child(
             div()
               .flex()
@@ -363,66 +373,60 @@ impl Fields for DestinationFields {
           )
           .children(kind_note.map(|note| said("destination-form-kind-note", note, palette.muted, Role::Status))),
       )
-      .child(
-        labelled("Name", palette)
+      .child(field(
+        "destination-form-name",
+        "Name",
+        div()
+          .id("destination-form-name")
+          .max_w(palette.text_width(560.0))
           .child(
-            text_box(
-              "destination-form-name",
-              &draft.name,
-              "Name of the destination",
-              errors.name.is_some(),
-              draft.is_locked,
-              palette,
-            )
-            .max_w(palette.text_width(560.0)),
+            text_input(&draft.name, "Name of the destination", draft.is_locked, palette).wrong(errors.name.is_some()),
           )
-          .children(
-            errors
-              .name
-              .clone()
-              .map(|error| said("destination-form-name-error", error, palette.warn, Role::Alert)),
-          ),
-      )
+          .test_support(),
+        errors.name.clone().map(Into::into),
+        None,
+        palette,
+      ))
       .when(kind == ServiceKind::PagerDuty, |form| {
         form.child(self.region_part(draft, palette, cx))
       })
       .child(
-        labelled(label, palette)
-          .children(saved.map(|saved| said("destination-form-saved", saved, palette.muted, Role::Label)))
-          .when(needs_new, |field| {
-            let note = match draft.health() {
-              Some(Delivery::Gone) => "The service says that this address is gone. Paste a new one.",
-              _ => "The service refuses what is saved. Paste a new one.",
-            };
-            field.child(said("destination-form-needs-new", note, palette.warn, Role::Label))
-          })
-          .child(
-            div()
-              .id("destination-form-secret")
-              .max_w(palette.text_width(720.0))
-              .child(secret_input(
-                &draft.secret,
-                label.into(),
-                placeholder.into(),
-                palette,
-                window,
-                cx,
-              ))
-              .test_support(),
-          )
-          .children(
-            errors
-              .secret
-              .clone()
-              .map(|error| said("destination-form-secret-error", error, palette.warn, Role::Alert)),
-          )
-          .child(said(
-            "destination-form-hidden",
-            "It is hidden as you type or paste it, and Mako never shows it again.",
-            palette.muted,
-            Role::Label,
-          ))
-          .child(said("destination-form-find", find, palette.muted, Role::Label)),
+        field(
+          "destination-form-secret",
+          label,
+          div()
+            .flex()
+            .flex_col()
+            .gap(px(6.0))
+            .children(saved.map(|saved| said("destination-form-saved", saved, palette.muted, Role::Label)))
+            .when(needs_new, |field| {
+              let note = match draft.health() {
+                Some(Delivery::Gone) => "The service says that this address is gone. Paste a new one.",
+                _ => "The service refuses what is saved. Paste a new one.",
+              };
+              field.child(said("destination-form-needs-new", note, palette.warn, Role::Label))
+            })
+            .child(
+              div()
+                .id("destination-form-secret")
+                .max_w(palette.text_width(720.0))
+                .child(
+                  secret_input(&draft.secret, label.into(), placeholder.into(), palette, window, cx)
+                    .wrong(errors.secret.is_some()),
+                )
+                .test_support(),
+            ),
+          errors.secret.clone().map(Into::into),
+          None,
+          palette,
+        )
+        .child(said(
+          "destination-form-hidden",
+          "It is hidden as you type or paste it, and Mako never shows it again.",
+          palette.muted,
+          Role::Label,
+        ))
+        .child(said("destination-form-find", find, palette.muted, Role::Label)),
       )
       .when(kind == ServiceKind::Webhook, |form| {
         form.child(self.header_part(draft, palette, window, cx))

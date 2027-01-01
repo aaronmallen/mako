@@ -16,7 +16,7 @@ use crate::{
   app::Mako,
   format,
   secret_field::{SecretField, SecretState, secret_input},
-  ui::{self, Kind, button, button_of},
+  ui::{self, Kind, button, button_of, field::field},
   widget::{heading, panel, panel_header, panel_title},
 };
 
@@ -100,34 +100,29 @@ impl Fields for Address {
       "http:// or https://, up to 2,000 characters{count}. It may be local, hold a user name and password, or have a \
        certificate of its own. Mako refuses none of these."
     );
-    div()
+    let error = self.error.borrow().clone();
+    let input =
+      secret_input(&self.field, title.into(), SharedString::default(), palette, window, cx).wrong(error.is_some());
+    let input = div()
       .flex()
       .flex_col()
-      .gap(px(8.0))
-      .child(heading(title, 11.0, palette))
+      .gap(px(6.0))
       .children(note.map(|note| div().text_color(palette.muted).child(note)))
-      .child(secret_input(
-        &self.field,
-        title.into(),
-        SharedString::default(),
-        palette,
-        window,
-        cx,
-      ))
-      .children(
-        self
-          .error
-          .borrow()
-          .clone()
-          .map(|error| said("outside-error", error, palette.warn, Role::Alert)),
-      )
-      .child(said("outside-hint", hint, palette.muted, Role::Label))
-      .when(is_plain, |form| {
-        let warning = "This address starts with http://. Others on the network can read it on its way, with anything \
+      .child(input);
+    field(
+      "outside",
+      heading(title, 11.0, palette),
+      input,
+      error.map(Into::into),
+      Some(hint.into()),
+      palette,
+    )
+    .when(is_plain, |form| {
+      let warning = "This address starts with http://. Others on the network can read it on its way, with anything \
                        secret in it. Mako does not stop you.";
-        form.child(said("outside-plain", warning, palette.warn, Role::Label))
-      })
-      .into_any_element()
+      form.child(said("outside-plain", warning, palette.warn, Role::Label))
+    })
+    .into_any_element()
   }
 
   fn set_locked(&mut self, is_locked: bool, cx: &mut App) {

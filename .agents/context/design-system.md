@@ -105,6 +105,17 @@ Each takes the palette last. `widget.rs` gives the older ones under their old na
 | `notice::buttons(..)`                        | The buttons of a notice, its last child                               |
 | `notice::waiting(id, text, ..)`              | A line about something that goes on by itself, with a dashed edge     |
 | `notice::words(tone, title, ..)`             | The words of a notice that is a row of a section                      |
+| `field::field(id, name, input, ..)`          | A field of a form: its name, the input, what is wrong and a hint      |
+| `field::named(name, ..)`                     | A name above something else, such as a group of choices               |
+| `field::text_input(input, label, ..)`        | A field of one line, also one that searches                           |
+| `field::text_area(input, label, height, ..)` | A field of many lines                                                 |
+| `field::frame(input, ..)`                    | The same frame for an input that the kit does not draw                |
+| `field::picker(id, label, picked, ..)`       | The button that opens a list, with what is picked                     |
+
+- A field shows the keyboard with a ring by itself. `.wrong(true)` colors its edge, and the words go to `field::field`,
+  which draws them under the input. The ids of its lines are `<id>-error` and `<id>-hint`.
+- A field in a row gets a width and `flex_auto`, so that it takes a line of its own when it does not fit.
+- For a secret, use `secret_input` of `secret_field.rs`. It has the same frame.
 
 **gpui cuts to a rectangle, not to round corners.** What fills a section to its edge shows outside the corners. So:
 

@@ -13,12 +13,8 @@ use std::{
 use gpui_kit::{
   AnyElement, App, AppContext, ClickEvent, Context, Div, Entity, FocusHandle, Focusable, InteractiveElement,
   IntoElement, ListOffset, ParentElement, Role, SharedString, Stateful, StatefulInteractiveElement, Styled, Task,
-  TestSupportExt, Window,
-  base::input::InputEvent,
-  component::input::{Input, InputState},
-  div,
-  prelude::FluentBuilder,
-  px, relative,
+  TestSupportExt, Window, base::input::InputEvent, component::input::InputState, div, prelude::FluentBuilder, px,
+  relative,
 };
 use jiff::civil::Date;
 use mako_config::{Clock, DocsTab, SourceType};
@@ -38,7 +34,9 @@ use crate::{
   palette::Palette,
   screens::Screen,
   ui::{
-    self, button, link_button, marked,
+    self, button,
+    field::text_input,
+    link_button, marked,
     notice::{Tone, buttons, notice},
     toggle_button,
   },
@@ -876,7 +874,7 @@ impl Mako {
     head
       .child(
         div()
-          .border_b_2()
+          .border_b_1()
           .border_color(palette.grid)
           .flex()
           .flex_wrap()
@@ -886,7 +884,7 @@ impl Mako {
           .px(px(20.0))
           .py(px(12.0))
           .child(
-            field(&log.find, "Search the change log", palette)
+            text_input(&log.find, "Search the change log", false, palette)
               .flex_1()
               .min_w(palette.text_width(220.0)).max_w_full(),
           )
@@ -924,7 +922,7 @@ impl Mako {
         div()
           .id("log-progress")
           .aria_label(text.clone())
-          .border_2()
+          .border_1()
           .border_color(palette.grid)
           .line_height(relative(1.4))
           .mt(px(12.0))
@@ -1036,7 +1034,7 @@ impl Mako {
             .id(SharedString::from(format!("log day {label}")))
             .aria_label(label.clone())
             .aria_level(3)
-            .border_b_2()
+            .border_b_1()
             .border_color(palette.grid)
             .mb(px(6.0))
             .mt(px(16.0))
@@ -1086,7 +1084,7 @@ impl Mako {
               .id(SharedString::from(format!("starts {:?}", starts[0].day)))
               .aria_label(text.clone())
               .role(Role::Note)
-              .border_y_2()
+              .border_y_1()
               .border_color(palette.line)
               .border_dashed()
               .px(px(12.0))
@@ -1417,7 +1415,7 @@ impl Mako {
                   list("log others")
                     .aria_label(fold)
                     .border_color(palette.grid)
-                    .border_l_2()
+                    .border_l_1()
                     .pl(px(12.0))
                     .children(changes(&others, open, "other ")),
                 )
@@ -1460,10 +1458,10 @@ impl Mako {
             div()
               .id(SharedString::from(format!("log {id}")))
               .aria_label(say_where(text.clone()))
-              .border_b_2()
+              .border_b_1()
               .border_color(palette.line)
               .border_dashed()
-              .border_t_2()
+              .border_t_1()
               .line_height(relative(1.4))
               .px(px(12.0))
               .py(px(8.0))
@@ -1491,7 +1489,7 @@ impl Mako {
       }
       ItemKind::Typed(text) => {
         let label = "Typed into the file, not by Mako";
-        let line = || div().border_color(palette.line).border_l_2();
+        let line = || div().border_color(palette.line).border_l_1();
         outer
           .child(
             article(format!("{day}, {label}: {text}"))
@@ -1730,17 +1728,6 @@ fn counted(number: usize, one: &str, more: &str) -> String {
   format!("{} {}", format::count(number), if number == 1 { one } else { more })
 }
 
-fn field(entity: &Entity<InputState>, label: &'static str, palette: &Palette) -> Div {
-  div().bg(palette.ground).border_2().border_color(palette.line).child(
-    Input::new(entity)
-      .appearance(false)
-      .aria_label(label)
-      .h(crate::widget::scaled(40.0))
-      .min_h(px(40.0))
-      .text_size(palette.text_size(19.0)),
-  )
-}
-
 /// The entry that the keyboard comes to first.
 fn first(rows: &[Row]) -> Option<&Key> {
   rows.iter().find_map(|row| match row {
@@ -1772,7 +1759,7 @@ fn go_to(log: &LogScreen, palette: &Palette) -> Div {
     .text_color(palette.muted)
     .child("Go to")
     .child(
-      field(&log.go_to, "Go to a date, such as 27 Dec 2026", palette)
+      text_input(&log.go_to, "Go to a date, such as 27 Dec 2026", false, palette)
         .w(palette.text_width(160.0))
         .max_w_full(),
     )

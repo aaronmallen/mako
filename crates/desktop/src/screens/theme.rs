@@ -7,7 +7,7 @@ use gpui_kit::{
   base::A11yDisabledExt,
   component::{
     color_picker::{ColorPicker, ColorPickerEvent, ColorPickerState},
-    input::{Input, InputEvent, InputState},
+    input::{InputEvent, InputState},
   },
   div,
   prelude::FluentBuilder,
@@ -20,7 +20,7 @@ use crate::{
   app::Mako,
   leave::Way,
   palette::{Palette, hex},
-  ui::{self, button, main_button},
+  ui::{self, button, field::text_input, main_button},
   widget::{heading, panel},
 };
 
@@ -279,14 +279,10 @@ impl Mako {
           .child(
             div()
               .id(field.key)
-              .w(px(150.0))
-              .border_2()
-              .border_color(if field.invalid { p.warn } else { p.line })
+              .w(p.text_width(150.0))
               .child(
-                Input::new(&field.input)
-                  .aria_label(format!("{label}, as # and six digits"))
-                  .disabled(editor.saving)
-                  .text_size(p.text_size(19.0)),
+                text_input(&field.input, format!("{label}, as # and six digits"), editor.saving, p)
+                  .wrong(field.invalid),
               )
               .test_support(),
           );

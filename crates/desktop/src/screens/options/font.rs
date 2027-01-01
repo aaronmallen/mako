@@ -1,7 +1,11 @@
 use gpui_kit::{FocusHandle, InteractiveElement, ListAlignment, ListState, Role, list};
 
 use super::*;
-use crate::{scroll, widget::TEXT_FONT};
+use crate::{
+  scroll,
+  ui::field::{picker, text_input},
+  widget::TEXT_FONT,
+};
 
 pub(crate) struct Choices {
   active: Option<usize>,
@@ -94,16 +98,10 @@ impl Mako {
     let ready = !self.fonts.families.is_empty();
     let search = self.fonts.families.len() >= 9;
     let open = choices.open && !outside;
-    let select = button("font", format!("Font: {name}"), palette)
+    let is_off = outside || !ready;
+    let select = picker("font", format!("Font: {name}"), name.to_owned(), open, palette)
       .track_focus(&choices.button)
-      .aria_expanded(open)
-      .max_w_full()
-      .h_auto()
-      .min_h(px(44.0 * self.text_scale.max(1.0)))
-      .whitespace_normal()
-      .child(div().min_w(px(0.0)).child(name.to_owned()))
-      .child("▾")
-      .when(ready && !outside, |button| {
+      .when(!is_off, |button| {
         button.on_click(cx.listener(move |this, _, window, cx| {
           this.options.themes.open = None;
           this.options.orb.open = false;
@@ -121,7 +119,8 @@ impl Mako {
         }))
       })
       .test_support()
-      .a11y_disabled(outside || !ready);
+      .when(is_off, |button| ui::off(button, palette))
+      .a11y_disabled(is_off);
     let mut row = div().child(
       self
         .option_row(
@@ -177,11 +176,7 @@ impl Mako {
             .child(gpui_kit::component::live_region::LiveRegion::new("font-speech", spoken)),
         )
         .when(search, |menu| {
-          menu.child(
-            Input::new(&choices.filter)
-              .aria_label("Narrow by name")
-              .text_size(palette.text_size(19.0)),
-          )
+          menu.child(text_input(&choices.filter, "Narrow by name", false, palette).m(ui::gap::WORD))
         })
         .when(choices.matches.is_empty(), |menu| menu.child("No name matches."))
         .child(

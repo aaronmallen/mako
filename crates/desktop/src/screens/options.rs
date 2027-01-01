@@ -11,7 +11,7 @@ use gpui_kit::{
   App, AppContext, Context, Div, Entity, Focusable, InteractiveElement, IntoElement, ParentElement, Rgba, SharedString,
   StatefulInteractiveElement, Styled, Task, TestSupportExt, Window,
   base::A11yDisabledExt,
-  component::input::{Input, InputEvent, InputState},
+  component::input::{InputEvent, InputState},
   div,
   prelude::FluentBuilder,
   px,
@@ -26,7 +26,7 @@ use crate::{
   app::Mako,
   screens::Screen,
   tabs::{Tab, Tabs},
-  ui::{self, button, choice},
+  ui::{self, button, choice, field::text_input},
   widget::{heading, panel, panel_header},
 };
 
@@ -294,18 +294,8 @@ impl Mako {
     self.option_row("Fixed network maximum", hint, color).child(
       div()
         .id("network-maximum")
-        .bg(palette.ground)
-        .border_2()
-        .border_color(palette.line)
         .w(palette.text_width(120.0))
-        .child(
-          Input::new(input)
-            .appearance(false)
-            .aria_label("Fixed network maximum")
-            .h(crate::widget::scaled(40.0))
-            .min_h(px(40.0))
-            .text_size(palette.text_size(19.0)),
-        )
+        .child(text_input(input, "Fixed network maximum", false, palette).wrong(!is_saved))
         .test_support(),
     )
   }
@@ -360,7 +350,7 @@ impl Mako {
     let label = label.into();
     div()
       .border_color(palette.grid)
-      .border_t_2()
+      .border_t_1()
       .relative()
       .when(
         self.options.reveal.get().is_some_and(|target| target == label.as_ref()),

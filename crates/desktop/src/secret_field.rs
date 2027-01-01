@@ -16,7 +16,13 @@ use gpui_kit::{
 use mako_model::Secret;
 use zeroize::{Zeroize, Zeroizing};
 
-use crate::palette::Palette;
+use crate::{
+  palette::Palette,
+  ui::{
+    self,
+    field::{Frame, frame},
+  },
+};
 
 /// What the field shows in the place of each character.
 const HIDDEN: &str = "*";
@@ -304,7 +310,7 @@ pub fn secret_input(
   palette: &Palette,
   window: &Window,
   cx: &App,
-) -> impl IntoElement + use<> {
+) -> Frame<SecretField> {
   let (state, is_locked, count) = {
     let field = field.read(cx);
     (field.state(), field.is_locked, field.length())
@@ -313,7 +319,7 @@ pub fn secret_input(
     (text, SecretState::Saved) if text.is_empty() => "Saved, not shown".into(),
     (text, _) => text,
   };
-  let (focus, ring, dim) = (field.read(cx).focus.clone(), palette.strong, palette.muted);
+  let (focus, dim) = (field.read(cx).focus.clone(), palette.muted);
   // Each key does what it does in the other fields. No key for a word tells where a word ends.
   type Edit = fn(&mut SecretField, &mut Context<SecretField>);
   let on = |edit: Edit| window.listener_for(field, move |field: &mut SecretField, (), _, cx| edit(field, cx));
@@ -373,7 +379,7 @@ pub fn secret_input(
     SelectToStart => |field, cx| field.move_to(0, true, cx),
     SelectToStartOfLine => |field, cx| field.move_to(0, true, cx),
   );
-  element
+  let element = element
     // The kit keeps its actions for these two keys to itself.
     .on_key_down(window.listener_for(field, |field, event: &KeyDownEvent, _, cx| {
       let stroke = &event.keystroke;
@@ -404,19 +410,14 @@ pub fn secret_input(
       MouseButton::Left,
       window.listener_for(field, |field, _: &MouseUpEvent, _, _| field.is_selecting = false),
     )
-    .bg(palette.ground)
-    .border_2()
-    .border_color(palette.line)
     .cursor_text()
-    .focus(move |style| style.border_color(ring))
     .overflow_hidden()
-    .h(crate::widget::scaled(44.0))
-    .min_h(px(44.0))
-    .px(px(12.0))
+    .px(ui::gap::ROW)
+    .size_full()
     .text_color(if is_locked { palette.muted } else { palette.text })
-    .text_size(palette.text_size(19.0))
-    .w_full()
-    .child(characters(field.clone(), placeholder, dim, *palette))
+    .text_size(ui::text::TEXT)
+    .child(characters(field.clone(), placeholder, dim, *palette));
+  frame(field, palette).w_full().child(element)
 }
 
 /// Draws one sign for each character, as many as fit around the caret, and takes what the user types.

@@ -693,6 +693,7 @@ mod docs;
 mod docs_folder;
 mod entries;
 mod fast_rows;
+mod fields;
 mod fonts;
 mod give_up;
 mod graph_sizes;

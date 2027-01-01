@@ -9,7 +9,7 @@ use gpui_kit::{
     A11yDisabledExt,
     input::{IndentInline, OutdentInline, TextareaState},
   },
-  component::input::{Input, InputState, Textarea},
+  component::input::InputState,
   div,
   prelude::FluentBuilder,
   px, relative,
@@ -27,7 +27,11 @@ use super::{
 use crate::{
   app::Mako,
   format, scroll,
-  ui::{self, button, main_button},
+  ui::{
+    self, button,
+    field::{text_area, text_input},
+    main_button,
+  },
 };
 
 /// The name of the file, as the user sees it.
@@ -240,13 +244,10 @@ impl Mako {
     } else {
       ""
     };
-    let field = Textarea::new(&writing.field)
-      .appearance(false)
-      .aria_label(if is_comment { "Your comment" } else { "What changed" })
-      .h(crate::widget::scaled(130.0))
-      .min_h(px(130.0))
-      .line_height(relative(1.4))
-      .text_size(palette.text_size(20.0));
+    let label = if is_comment { "Your comment" } else { "What changed" };
+    let field = text_area(&writing.field, label, 130.0, palette)
+      .bg(palette.panel)
+      .wrong(writing.error.is_some() && !writing.is_day_wrong);
     let form = div()
       .id("log-form")
       .aria_label(title)
@@ -274,9 +275,6 @@ impl Mako {
       })
       .child(
         div()
-          .bg(palette.panel)
-          .border_2()
-          .border_color(palette.line)
           // Tab goes to the next field and types nothing.
           .capture_action(cx.listener(|_, _: &IndentInline, window, cx| {
             window.focus_next(cx);
@@ -297,13 +295,11 @@ impl Mako {
           .text_color(palette.muted)
           .child("Day it happened")
           .child(
-            div().bg(palette.panel).border_2().border_color(palette.line).w(palette.text_width(170.0)).max_w_full().child(
-              Input::new(date)
-                .appearance(false)
-                .aria_label("Day it happened, such as 27 Dec 2026")
-                .h(crate::widget::scaled(40.0)).min_h(px(40.0))
-                .text_size(palette.text_size(19.0)),
-            ),
+            text_input(date, "Day it happened, such as 27 Dec 2026", false, palette)
+              .bg(palette.panel)
+              .max_w_full()
+              .w(palette.text_width(170.0))
+              .wrong(writing.is_day_wrong),
           )
           .child(div().text_size(palette.text_size(18.0)).child("A day, with no time."))
       }))
@@ -524,6 +520,7 @@ impl Mako {
     let typed_day = writing.day(cx);
     writing.ask = None;
     writing.error = None;
+    writing.is_day_wrong = false;
     if typed.trim().is_empty() {
       writing.error = Some(match writing.target {
         Target::Comment(_) => "Write the comment first.",
@@ -539,6 +536,7 @@ impl Mako {
         }
         Some(_) => None,
       };
+      writing.is_day_wrong = writing.error.is_some();
     }
     cx.notify();
     if writing.error.is_some() {
@@ -1060,6 +1058,7 @@ impl Mako {
       form: cx.focus_handle(),
       found,
       from: (from, day),
+      is_day_wrong: false,
       is_saving: false,
       leave: None,
       log: of,
@@ -1131,6 +1130,8 @@ pub(super) struct Writing {
   found: Option<Date>,
   /// The text and the day at the start.
   from: (SharedString, SharedString),
+  /// Whether the error is about the day, and not about the text.
+  is_day_wrong: bool,
   is_saving: bool,
   /// Where the user goes once this is saved.
   leave: Option<Leave>,

@@ -21,7 +21,7 @@ use crate::{
     docs_folder::{Pick, typed_path},
     options::Page,
   },
-  ui::{self, button},
+  ui::{self, button, field::text_input},
 };
 
 const WARNING: &str = "The file holds the addresses of your hosts. Keep it out of public places. It holds no key, no password, no docs and no history.";
@@ -311,7 +311,10 @@ impl Mako {
           .test_support(),
       )
       .when(!line.is_empty(), |d| d.child(line))
-      .when(typed, |d| d.child(self.path_input(&setup.typed, "Where the file goes")))
+      .when(typed, |d| {
+        let is_wrong = matches!(setup.answer, Answer::Typed(Some(_), _));
+        d.child(text_input(&setup.typed, "Where the file goes", false, palette).wrong(is_wrong))
+      })
       .child(buttons);
     self.group("Move this setup", [body.child(answer)])
   }

@@ -21,7 +21,7 @@ use crate::{
     Screen,
     docs_folder::{Pick, typed_path},
   },
-  ui::{self, button, marked},
+  ui::{self, button, field::text_input, marked},
 };
 
 #[derive(Default)]
@@ -387,7 +387,7 @@ impl Mako {
             .test_support(),
         )
         .when(matches!(setup.incoming, Incoming::Typed), |d| {
-          d.child(self.path_input(&setup.typed, "Where the file is"))
+          d.child(text_input(&setup.typed, "Where the file is", false, palette))
         })
         .child(buttons)
         .child(facts),

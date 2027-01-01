@@ -9,11 +9,8 @@ use std::{
 
 use gpui_kit::{
   App, AppContext, Context, Entity, FocusHandle, InteractiveElement, IntoElement, ParentElement, Role, SharedString,
-  StatefulInteractiveElement, Styled, TestSupportExt, Window,
-  component::input::{Input, InputState},
-  div,
-  prelude::FluentBuilder,
-  px, relative,
+  StatefulInteractiveElement, Styled, TestSupportExt, Window, component::input::InputState, div,
+  prelude::FluentBuilder, px, relative,
 };
 use mako_config::Settings;
 use mako_model::{Alert, AlertId, ItemId, Trouble, Watching};
@@ -24,6 +21,7 @@ use crate::{
   app::Mako,
   format,
   screens::Screen,
+  ui::field::text_input,
   widget::{button, panel, panel_header, panel_title, text_link},
 };
 
@@ -140,17 +138,12 @@ impl Mako {
       div().px(px(20.0)).pt(px(12.0)).child(
         div()
           .id("open-alerts-filter")
-          .aria_label("Narrow the open alerts by host, rule or kind")
-          .bg(palette.ground)
-          .border_2()
-          .border_color(palette.line)
-          .child(
-            Input::new(&open.filter)
-              .appearance(false)
-              .h(crate::widget::scaled(40.0))
-              .min_h(px(40.0))
-              .text_size(palette.text_size(20.0)),
-          )
+          .child(text_input(
+            &open.filter,
+            "Narrow the open alerts by host, rule or kind",
+            false,
+            palette,
+          ))
           .test_support(),
       )
     });

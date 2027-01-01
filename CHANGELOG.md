@@ -32,6 +32,9 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
 - The icons are now thin lines with round ends, and a round dot in the color of a host takes the place of its gem.
 - Buttons are round now, and plain ones change color under the pointer. Choices that belong together stand in one frame.
   What is off looks the same everywhere. That goes for your own themes too.
+- Text fields look the same everywhere, with round corners and a thin edge, and grow with the text. The edge shows which
+  one has the keyboard and which one has a mistake. The buttons that open a list match them, and look off when a
+  variable outside Mako sets the choice.
 - Panels and notices have round corners, panels have no border, and the lines between rows are thinner. The hard shadow
   under each panel is gone. A list or a hint that opens has a soft one.
 - Alerts now has tabs for open alerts, rules, destinations, hosts and the watcher. A tab shows "!" when something behind

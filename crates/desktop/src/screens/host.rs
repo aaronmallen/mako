@@ -10,10 +10,7 @@ use gpui_kit::{
   App, AppContext, Bounds, Context, Div, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement,
   MouseMoveEvent, ParentElement, Pixels, Rgba, Role, ScrollHandle, SharedString, Size, Stateful,
   StatefulInteractiveElement, Styled, TestSupportExt, Window, canvas,
-  component::{
-    input::{Input, InputState},
-    tooltip::Tooltip,
-  },
+  component::{input::InputState, tooltip::Tooltip},
   div,
   prelude::FluentBuilder,
   px, relative,
@@ -41,6 +38,7 @@ use crate::{
   tip::{Mark, Pointer, Values, tip},
   ui::{
     self, button, choice, count,
+    field::text_input,
     icon::{self, Icon, LARGE, dot, icon},
     marked, round_button, toggled,
   },
@@ -2109,19 +2107,10 @@ impl Mako {
             header.child(
               div()
                 .id("task-filter")
-                .bg(palette.ground)
-                .border_2()
-                .border_color(palette.line)
                 .w(palette.text_width(280.0))
                 .when(beside, |field| field.w_full())
                 .max_w_full()
-                .child(
-                  Input::new(&screen.filter)
-                    .appearance(false)
-                    .h(crate::widget::scaled(36.0))
-                    .min_h(px(36.0))
-                    .text_size(palette.text_size(19.0)),
-                )
+                .child(text_input(&screen.filter, "Filter by name", false, palette))
                 .test_support(),
             )
           })

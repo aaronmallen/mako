@@ -34,16 +34,11 @@ impl Mako {
     let name = picker.of.as_ref().map_or(default.into(), changes::name);
     let id = if about { "changes-about" } else { "changes-host" };
     let label = if about { "About" } else { "Show changes" };
-    let toggle = button(id, format!("{label}: {name}"), palette)
+    let picked = div().max_w(palette.text_width(240.0)).child(name.clone());
+    let toggle = ui::field::picker(id, format!("{label}: {name}"), picked, picker.open, palette)
       .track_focus(&picker.button)
-      .aria_expanded(picker.open)
       .when(picker.of.is_some(), |button| marked(button, palette))
       .on_click(cx.listener(move |this, _, window, cx| this.toggle_hosts(about, window, cx)))
-      .h_auto()
-      .min_h(crate::widget::scaled(44.0))
-      .whitespace_normal()
-      .child(div().max_w(palette.text_width(240.0)).child(name))
-      .child(arrows("▾", palette.muted))
       .test_support();
     div()
       .relative()
@@ -109,7 +104,7 @@ impl Mako {
             cx.notify();
           }))
           .when(self.settings.hosts().len() >= 9, |list| {
-            list.child(field(&picker.narrow, "Narrow by name", palette))
+            list.child(text_input(&picker.narrow, "Narrow by name", false, palette).m(ui::gap::WORD))
           })
           .child(scroll::upright("changes-hosts-bar", rows, &picker.scroll))
           .test_support();

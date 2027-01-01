@@ -10,7 +10,7 @@ use gpui_kit::{
   Role, SharedString, Stateful, StatefulInteractiveElement, Styled, TestSupportExt, Window,
   base::A11yDisabledExt,
   component::{
-    input::{Input, InputEvent, InputState},
+    input::{InputEvent, InputState},
     tooltip::Tooltip,
   },
   div,
@@ -24,7 +24,11 @@ use super::{Screen, options::Page};
 use crate::{
   app::Mako,
   format,
-  ui::{self, Kind, button, button_of, link, main_button},
+  ui::{
+    self, Kind, button, button_of,
+    field::{field, text_input},
+    link, main_button,
+  },
   widget::{heading, panel, panel_header},
 };
 
@@ -381,25 +385,6 @@ impl Mako {
     true
   }
 
-  pub(crate) fn path_input(&self, input: &Entity<InputState>, label: &'static str) -> Div {
-    let palette = &self.palette;
-    div()
-      .bg(palette.ground)
-      .border_2()
-      .border_color(palette.line)
-      .flex_1()
-      .min_w(palette.text_width(280.0))
-      .max_w_full()
-      .child(
-        Input::new(input)
-          .appearance(false)
-          .aria_label(label)
-          .h(crate::widget::scaled(40.0))
-          .min_h(px(40.0))
-          .text_size(palette.text_size(19.0)),
-      )
-  }
-
   /// Opens the folder window of the system.
   pub(crate) fn pick_folder(&mut self, cx: &mut Context<Self>) {
     if self.docs_folder.is_waiting || Monitor::has_docs_from_outside() {
@@ -609,33 +594,25 @@ impl Mako {
   fn docs_path_field(&self, cx: &Context<Self>) -> Div {
     let palette = &self.palette;
     let label = "This desktop offers no folder window. Type the path of the folder";
-    div()
+    let error = &self.docs_folder.typed_error;
+    let input = div()
       .flex()
-      .flex_col()
-      .gap(px(6.0))
-      .child(div().text_color(palette.muted).child(label))
+      .flex_wrap()
+      .gap(px(8.0))
       .child(
-        div()
-          .flex()
-          .flex_wrap()
-          .gap(px(8.0))
-          .child(self.path_input(&self.docs_folder.typed, label))
-          .child(
-            button("docs-use-path", "Use this path", palette)
-              .on_click(cx.listener(|this, _, _, cx| this.use_typed_folder(cx)))
-              .child("Use this path")
-              .test_support(),
-          ),
+        text_input(&self.docs_folder.typed, label, false, palette)
+          .flex_1()
+          .max_w_full()
+          .min_w(palette.text_width(280.0))
+          .wrong(error.is_some()),
       )
-      .children(self.docs_folder.typed_error.clone().map(|error| {
-        div()
-          .id("docs-path-error")
-          .aria_label(error.clone())
-          .role(Role::Alert)
-          .text_color(palette.warn)
-          .child(error)
-          .test_support()
-      }))
+      .child(
+        button("docs-use-path", "Use this path", palette)
+          .on_click(cx.listener(|this, _, _, cx| this.use_typed_folder(cx)))
+          .child("Use this path")
+          .test_support(),
+      );
+    field("docs-path", label, input, error.clone(), None, palette)
   }
 
   fn docs_question(&self, lead: Lead, names: Vec<String>, cx: &Context<Self>) -> impl IntoElement + use<> {

@@ -4,12 +4,8 @@ use std::collections::HashMap;
 
 use gpui_kit::{
   App, AppContext, Context, Div, Entity, FocusHandle, Focusable, InteractiveElement, ParentElement, Role, ScrollHandle,
-  SharedString, StatefulInteractiveElement, Styled, TestSupportExt, Window,
-  base::A11yDisabledExt,
-  component::input::{Input, InputState},
-  div,
-  prelude::FluentBuilder,
-  px,
+  SharedString, StatefulInteractiveElement, Styled, TestSupportExt, Window, base::A11yDisabledExt,
+  component::input::InputState, div, prelude::FluentBuilder, px,
 };
 use mako_model::{Item, ItemId, Named};
 
@@ -18,7 +14,7 @@ use crate::{
   app::Mako,
   palette::Palette,
   scroll,
-  ui::{self, check_box},
+  ui::{self, check_box, field::text_input},
 };
 
 /// From more items than this on, a field narrows the list.
@@ -111,18 +107,13 @@ impl Ticks {
     let filter = (choices.len() > NARROWS).then(|| {
       div()
         .id(SharedString::from(format!("rule-{what}-filter")))
-        .bg(palette.ground)
-        .border_2()
-        .border_color(palette.line)
         .max_w(palette.text_width(560.0))
-        .child(
-          Input::new(&self.filter)
-            .appearance(false)
-            .aria_label(format!("Narrow the {what}s by name"))
-            .h(crate::widget::scaled(40.0))
-            .min_h(px(40.0))
-            .text_size(palette.text_size(19.0)),
-        )
+        .child(text_input(
+          &self.filter,
+          format!("Narrow the {what}s by name"),
+          false,
+          palette,
+        ))
         .test_support()
     });
     let nothing = shown.is_empty().then(|| {

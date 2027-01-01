@@ -3,7 +3,7 @@ use gpui_kit::{
   Pixels, Role, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, TestSupportExt, Window,
   component::{
     color_picker::{ColorPicker, ColorPickerEvent, ColorPickerState},
-    input::{Input, InputEvent, InputState},
+    input::{InputEvent, InputState},
   },
   div, point,
   prelude::FluentBuilder,
@@ -27,7 +27,11 @@ use crate::{
   palette::{Palette, hex},
   scroll,
   secret_field::{SecretField, secret_input},
-  ui::{self, Kind, badge, button, button_of, choice, gem_button, main_button, marked, round_button},
+  ui::{
+    self, Kind, badge, button, button_of, choice,
+    field::{field, text_input},
+    gem_button, main_button, marked, round_button,
+  },
   widget::{arrows, heading, panel},
 };
 
@@ -146,18 +150,17 @@ impl Mako {
     cx.notify();
   }
 
-  pub(super) fn field(&self, label: &'static str, hint: Option<SharedString>, input: &Entity<InputState>) -> Div {
+  pub(super) fn field(
+    &self,
+    label: &'static str,
+    hint: Option<SharedString>,
+    input: &Entity<InputState>,
+    cx: &App,
+  ) -> Div {
     let palette = &self.palette;
     let form = &self.servers.form;
-    let input = div().bg(palette.ground).border_2().border_color(palette.line).child(
-      Input::new(input)
-        .appearance(false)
-        .aria_label(label)
-        .disabled(form.is_busy() && *input != form.key.code)
-        .h(crate::widget::scaled(40.0))
-        .min_h(px(40.0))
-        .text_size(palette.text_size(19.0)),
-    );
+    let is_wrong = *input == form.address && form.key.is_idle() && self.is_address_refused(cx);
+    let input = text_input(input, label, form.is_busy() && *input != form.key.code, palette).wrong(is_wrong);
     labelled(label, hint, input, palette)
   }
 
@@ -573,14 +576,21 @@ impl Mako {
       .child(heading(title, 13.0, palette))
       .child(
         row()
-          .child(self.field("Name", None, &form.name))
-          .when(!is_local, |row| row.child(self.field("Address", None, &form.address))),
+          .child(self.field("Name", None, &form.name, cx))
+          .when(!is_local, |row| {
+            row.child(self.field("Address", None, &form.address, cx))
+          }),
       )
-      .child(self.field(
-        "Description",
-        Some("Shown at the top of this host’s detail view.".into()),
-        &form.description,
-      ))
+      .child(
+        self
+          .field(
+            "Description",
+            Some("Shown at the top of this host’s detail view.".into()),
+            &form.description,
+            cx,
+          )
+          .w_full(),
+      )
       .child(
         div()
           .flex()
@@ -1166,30 +1176,13 @@ fn custom_color(
   picker
 }
 
-/// An input with its name above it and a hint below.
+/// A field that shares a row with others, and takes a line of its own when it does not fit.
 fn labelled(label: &'static str, hint: Option<SharedString>, input: impl IntoElement, palette: &Palette) -> Div {
-  div()
-    .flex()
+  let id = format!("field {label}");
+  let name = div().id(SharedString::from(id.clone())).test_support().child(label);
+  field(&id, name, input, None, hint, palette)
     .flex_auto()
-    .flex_col()
-    .gap(px(6.0))
     .w(palette.text_width(300.0))
-    .min_w(px(0.0))
-    .max_w_full()
-    .child(
-      div()
-        .id(SharedString::from(format!("field {label}")))
-        .test_support()
-        .text_color(palette.muted)
-        .child(label),
-    )
-    .child(input)
-    .children(hint.map(|hint| {
-      div()
-        .text_color(palette.muted)
-        .text_size(palette.text_size(18.0))
-        .child(hint)
-    }))
 }
 
 fn panel_color(name: &str, color: Gem, window: &mut Window, cx: &mut Context<Mako>) -> Entity<ColorPickerState> {
