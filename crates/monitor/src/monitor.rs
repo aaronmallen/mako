@@ -104,6 +104,9 @@ pub struct Monitor {
   /// Held while a host is added, edited, removed or trusted, so that those run one at a time.
   changes: Mutex<()>,
   collecting: AtomicBool,
+  /// Held around `changes` by an edit that changes only how a host is shown. `follow_collecting` waits for that edit,
+  /// since such an edit, which a window makes on its own thread, starts and stops no watch.
+  displays: Mutex<()>,
   pub(crate) file: File,
   pub(crate) history: PathBuf,
   keeper: Keeper,
@@ -152,6 +155,7 @@ impl Monitor {
     let monitor = Self {
       changes: Mutex::new(()),
       collecting: AtomicBool::new(true),
+      displays: Mutex::new(()),
       file,
       history,
       keeper: Keeper::start(shared.clone(), store.clone())?,
@@ -255,6 +259,7 @@ impl Monitor {
     shown: &[Panel],
     change: impl FnOnce(&Layout<Panel>) -> Option<Layout<Panel>>,
   ) -> Result<(), Error> {
+    let _display = lock(&self.displays);
     let _guard = lock(&self.changes);
     let settings = self.commit(|settings| {
       let host = settings
@@ -413,11 +418,14 @@ impl Monitor {
   /// at once: whoever holds the lock asks again after letting it go, so no request is lost.
   pub fn follow_collecting(&self) {
     loop {
+      let display = lock(&self.displays);
+      // Whoever holds the lock now does what was asked once it is done.
       let guard = match self.changes.try_lock() {
         Err(TryLockError::WouldBlock) => return,
         Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
         Ok(guard) => guard,
       };
+      drop(display);
       let collecting = self.collecting.load(Ordering::SeqCst);
       if collecting {
         self.start_watches();
@@ -651,6 +659,7 @@ impl Monitor {
 
   /// Changes how a host is shown, without a new connection.
   fn change_host(&self, name: &str, change: impl FnOnce(Host) -> Host) -> Result<(), Error> {
+    let _display = lock(&self.displays);
     let _guard = lock(&self.changes);
     let settings = self.commit(|settings| {
       let host = settings.hosts().iter().find(|host| host.name() == name).cloned();
@@ -3101,6 +3110,43 @@ pub mod tests {
       use pretty_assertions::assert_eq;
 
       use super::{key_owner::wait, *};
+
+      #[test]
+      fn it_does_what_was_asked_during_an_edit_of_the_display() {
+        for (is_layout, fails) in [(false, false), (false, true), (true, false), (true, true)] {
+          let folder = tempfile::tempdir().unwrap();
+          let monitor = open(&folder);
+          let host = Host::new("pi", "127.0.0.1:1", SourceType::Ssh).unwrap();
+          monitor.add_host(host, "").unwrap();
+          if fails {
+            block_settings(&folder);
+          }
+          for collecting in [false, true] {
+            std::thread::scope(|scope| {
+              let hide = || {
+                monitor.ask_collecting(collecting);
+                let following = scope.spawn(|| monitor.follow_collecting());
+                // It must not give up while the edit runs. A slow computer can only hide that it did.
+                std::thread::sleep(Duration::from_millis(50));
+                assert!(!following.is_finished());
+              };
+              let result = if is_layout {
+                monitor.change_layout("pi", &[], |_| {
+                  hide();
+                  None
+                })
+              } else {
+                monitor.change_host("pi", |host| {
+                  hide();
+                  host.with_color(Gem::Pink)
+                })
+              };
+              assert_eq!(result.is_err(), fails);
+            });
+            assert_eq!(monitor.watches()[0].task.is_some(), collecting);
+          }
+        }
+      }
 
       #[test]
       fn it_waits_for_a_write_with_the_list_free_and_never_starts_a_second_watch() {
