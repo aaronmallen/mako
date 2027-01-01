@@ -20,6 +20,8 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
 - On Linux, the color of the orb now also shows in the dock, and stays there when Mako quits. GNOME takes about
   eight seconds to show it. An AppImage has no launcher of its own, so any color but Mako green adds Mako to the app
   menu, and Mako green takes it out again.
+- On Windows, the color of the orb now also shows on Mako's shortcuts, and stays there when Mako quits. A button that
+  you pinned to the taskbar changes the next time you sign in to Windows.
 
 ### Changed
 

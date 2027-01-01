@@ -215,11 +215,15 @@ impl Mako {
       this.updates.finish();
       #[cfg(target_os = "linux")]
       this.orb.dock.files.finish();
+      #[cfg(windows)]
+      this.orb.shortcuts.files.settle();
       std::future::ready(())
     })
     .detach();
     #[cfg(target_os = "linux")]
     this.settle_dock(this.settings.orb(), std::time::Duration::ZERO, window, cx);
+    #[cfg(windows)]
+    this.settle_shortcuts(this.settings.orb(), std::time::Duration::ZERO, cx);
     this.follow_approval_notices();
     this.show_import_result(window, cx);
     this.repaint(window, cx);
@@ -272,6 +276,8 @@ impl Mako {
           self.orb.change(settings.orb(), window);
           #[cfg(target_os = "linux")]
           self.settle_dock(settings.orb(), crate::icon::orb::dock::PAUSE, window, cx);
+          #[cfg(windows)]
+          self.settle_shortcuts(settings.orb(), crate::icon::orb::shortcuts::PAUSE, cx);
         }
         self.settings = settings;
       }

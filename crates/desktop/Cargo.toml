@@ -68,6 +68,14 @@ conflicts = ["mako"]
 depends = ["libxcb", "libxkbcommon", "libxkbcommon-x11", "vulkan-icd-loader"]
 
 [target.'cfg(windows)'.dependencies]
+image = { features = ["ico"], workspace = true }
+windows = { features = [
+  "Win32_Storage_EnhancedStorage",
+  "Win32_Storage_FileSystem",
+  "Win32_System_Com_StructuredStorage",
+  "Win32_System_Variant",
+  "Win32_UI_Shell_PropertiesSystem",
+], workspace = true }
 windows-sys = { features = [
   "Win32_Foundation",
   "Win32_UI_HiDpi",

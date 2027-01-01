@@ -1,6 +1,8 @@
 #[cfg(target_os = "linux")]
 pub mod dock;
 #[cfg(windows)]
+pub mod shortcuts;
+#[cfg(windows)]
 mod windows;
 #[cfg(target_os = "linux")]
 mod x11;
@@ -20,6 +22,8 @@ pub struct Orb {
   pub failed: bool,
   pixels: Rc<image::RgbaImage>,
   #[cfg(windows)]
+  pub shortcuts: shortcuts::Shortcuts,
+  #[cfg(windows)]
   windows: windows::Icons,
   #[cfg(target_os = "linux")]
   pub x11: bool,
@@ -32,6 +36,8 @@ impl Orb {
       dock: dock::Dock::new(dock::Files::new()),
       failed: false,
       pixels: Rc::default(),
+      #[cfg(windows)]
+      shortcuts: shortcuts::Shortcuts::new(),
       #[cfg(windows)]
       windows: windows::Icons::default(),
       #[cfg(target_os = "linux")]
@@ -79,10 +85,12 @@ impl Orb {
   }
 
   /// Whether the last change did not reach all places, so that the same color is worth another try.
-  pub const fn has_failed(&self) -> bool {
+  pub fn has_failed(&self) -> bool {
     #[cfg(target_os = "linux")]
     let has_failed = self.failed || self.dock.failed;
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(windows)]
+    let has_failed = self.failed || self.shortcuts.has_failed();
+    #[cfg(not(any(target_os = "linux", windows)))]
     let has_failed = self.failed;
     has_failed
   }
@@ -108,7 +116,7 @@ impl Orb {
   }
 
   /// What Options says about where the color shows.
-  pub const fn hint(&self, _color: Option<Gem>) -> &'static str {
+  pub fn hint(&self, _color: Option<Gem>) -> &'static str {
     #[cfg(target_os = "linux")]
     let hint = match self.dock.home {
       dock::Home::AppImage if _color.is_none() => {
@@ -126,12 +134,10 @@ impl Orb {
       dock::Home::Missing => "Only in Mako's window. The dock keeps its icon, because Mako is not installed here",
       dock::Home::Package => "Also in the dock, and it stays there when Mako quits",
     };
-    #[cfg(not(target_os = "linux"))]
-    let hint = if cfg!(windows) {
-      "The taskbar may keep the icon of the installed app"
-    } else {
-      "Also in the Dock while Mako runs. Mako green is back when it quits"
-    };
+    #[cfg(windows)]
+    let hint = self.shortcuts.hint();
+    #[cfg(not(any(target_os = "linux", windows)))]
+    let hint = "Also in the Dock while Mako runs. Mako green is back when it quits";
     hint
   }
 
@@ -146,6 +152,10 @@ impl Orb {
         "The dock may keep the old color: Mako could not remove its launcher. The log says why. Pick Mako green again \
           to try once more."
       });
+    }
+    #[cfg(windows)]
+    if let Some(words) = self.shortcuts.warning(_color) {
+      return Some(words);
     }
     self
       .failed
