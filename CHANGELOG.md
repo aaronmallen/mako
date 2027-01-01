@@ -11,7 +11,8 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
 - On Overview, you can now make a row of graphs taller or lower. Drag the space under a graph, or press Tab until the
   line under the row shows and use Up and Down. Mako keeps the height, and "Reset layout" in Options puts it back.
 - The live panels of a host can be taller or lower in the same way, and each host keeps its own heights.
-- You can also drag the space between two graphs on Overview to make one wider and the other narrower.
+- You can also drag the space between two graphs on Overview, or two panels of a host, to make one wider and the other
+  narrower.
 
 ### Changed
 

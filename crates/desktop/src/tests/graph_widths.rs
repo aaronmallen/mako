@@ -7,7 +7,7 @@ const THREE: &str = "graphs = [[['cpu'], ['memory', 'disk'], ['network']], [['la
 
 impl Stage {
   /// Holds the edge after a box and moves the pointer right by this much, and says where it is then.
-  fn hold_side(&mut self, edge: &str, by: f32) -> gpui_kit::Point<gpui_kit::Pixels> {
+  pub(super) fn hold_side(&mut self, edge: &str, by: f32) -> gpui_kit::Point<gpui_kit::Pixels> {
     let start = self.center(SharedString::from(edge.to_owned()));
     self.pointer(start, false, true);
     let end = start + gpui_kit::point(px(by), px(0.0));
@@ -15,7 +15,7 @@ impl Stage {
     end
   }
 
-  fn focus_width(&mut self, row: usize, place: usize) {
+  pub(super) fn focus_width(&mut self, row: usize, place: usize) {
     self.with_focus(
       |mako| mako.sizing.width_focus(row, place),
       |focus, window, cx| window.focus(&focus, cx),
@@ -23,14 +23,14 @@ impl Stage {
     self.draw();
   }
 
-  fn has_height_focus(&mut self, row: usize) -> bool {
+  pub(super) fn has_height_focus(&mut self, row: usize) -> bool {
     self.with_focus(
       |mako| mako.sizing.edge_focus(row),
       |focus, window, _| focus.is_focused(window),
     )
   }
 
-  fn has_width_focus(&mut self, row: usize, place: usize) -> bool {
+  pub(super) fn has_width_focus(&mut self, row: usize, place: usize) -> bool {
     self.with_focus(
       |mako| mako.sizing.width_focus(row, place),
       |focus, window, _| focus.is_focused(window),
@@ -62,7 +62,7 @@ impl Stage {
 }
 
 /// Whether these are the same but for the rounding of a share and a pixel.
-fn are_near<const N: usize>(left: [f32; N], right: [f32; N]) -> bool {
+pub(super) fn are_near<const N: usize>(left: [f32; N], right: [f32; N]) -> bool {
   left.iter().zip(right).all(|(left, right)| (left - right).abs() < 1.0)
 }
 

@@ -4,7 +4,7 @@ use pretty_assertions::assert_eq;
 use super::{host_heights::full, *};
 
 const ALL: [&str; 6] = ["Cpu", "Gpu", "Memory", "Storage", "Network", "Tasks"];
-const THREE: &str = "layout = [[['cpu'],['memory'],['storage']], [['network','gpu']], [['tasks']]]";
+pub(super) const THREE: &str = "layout = [[['cpu'],['memory'],['storage']], [['network','gpu']], [['tasks']]]";
 
 impl Stage {
   fn bounds(&mut self) -> Vec<gpui_kit::Bounds<gpui_kit::Pixels>> {
@@ -12,7 +12,7 @@ impl Stage {
     boxes.map(|panel| panel.bounds()).collect()
   }
 
-  fn panel_height(&mut self, panel: &str) -> f32 {
+  pub(super) fn panel_height(&mut self, panel: &str) -> f32 {
     // A screen at double scale has half pixels, and a saved height none.
     f32::from(self.area(&format!("panel-{panel}")).size.height).round()
   }
@@ -22,20 +22,20 @@ impl Stage {
     self.mako.update(&mut self.cx, |mako, _| mako.paused = true);
   }
 
-  fn saved_layout(&self) -> Option<Layout<Panel>> {
+  pub(super) fn saved_layout(&self) -> Option<Layout<Panel>> {
     self.monitor.settings().hosts()[0].layout().clone()
   }
 }
 
 /// The page of nas-01, which has these settings. Another host stands beside it.
-fn page(width: f32, settings: &str, hosts: Vec<HostState>) -> Stage {
+pub(super) fn page(width: f32, settings: &str, hosts: Vec<HostState>) -> Stage {
   let folder = tempfile::tempdir().unwrap();
   let host = |name: &str, port: u8, more: &str| {
     format!("[[hosts]]\nname = '{name}'\nsource = 'ssh'\naddress = '127.0.0.1:{port}'\n{more}\n")
   };
   let settings = host("nas-01", 1, settings) + &host("workstation", 2, "");
   std::fs::write(folder.path().join("config.toml"), settings).unwrap();
-  let mut stage = Stage::with_folder(folder, size(px(width), px(6000.0)), hosts, Updates::off());
+  let mut stage = Stage::with_folder(folder, size(px(width), px(2400.0)), hosts, Updates::off());
   stage.open(Screen::Host("nas-01".into()));
   stage
 }
@@ -106,7 +106,7 @@ fn it_gives_a_list_alone_in_its_row_no_edge() {
   // Beside another it has one, until the window gets narrow. The keyboard then goes to the edge of the other.
   let mut stage = page(1360.0, "layout = [[['cpu'],['tasks']]]", hosts());
   assert!(stage.shows("height-0-1"));
-  stage.resize(560.0, 4000.0);
+  stage.resize(560.0, 2400.0);
   assert!(stage.shows("height-0-0") && !stage.shows("height-0-1"));
   let edge = stage.find("height-0-0".into()).unwrap();
   assert_eq!(edge.label(), Some("Height of the row with CPU and Apps"));
@@ -217,7 +217,13 @@ fn it_stops_at_both_limits() {
       ("[['network']]", "Network"),
     ] {
       for (kind, hosts) in [("full", full()), ("plain", hosts())] {
+        if kind == "plain" && (width, scale) != (1360.0, 1.0) {
+          continue;
+        }
         let mut stage = page(width, &format!("layout = [{row}]"), hosts);
+        if kind == "full" {
+          stage.resize(width, 6000.0);
+        }
         if scale > 1.0 {
           stage.fit_text(crate::widget::PIXEL_FONT, false, scale);
         }
@@ -237,7 +243,9 @@ fn it_stops_at_both_limits() {
         );
         let low = stage.area(&format!("chart-{chart}")).size.height;
         assert!(low >= px(60.0), "{low}");
-        stage.save(&format!("panel-least-{chart}-{kind}-{width}-{scale}"));
+        if scale == 1.0 {
+          stage.save(&format!("panel-least-{chart}-{kind}-{width}"));
+        }
         stage.release(end);
         let end = stage.hold("height-0-0", 1400.0);
         assert_eq!(

@@ -15,8 +15,9 @@ use crate::{app::Mako, widget::button};
 
 /// The greatest height of a row, unless its contents need more.
 const GREATEST: f32 = 1200.0;
-/// The least width of a box beside another. Rows wrap before they have less room than this for each of their boxes.
-const NARROWEST: f32 = 280.0;
+/// The least width of a graph on Overview and of a panel of a host, beside another. Rows wrap before they have less room
+/// than this for each of their boxes.
+const NARROWEST: (f32, f32) = (280.0, 320.0);
 /// How many boxes fit in a row.
 const ROW: usize = 3;
 /// How far a key moves an edge, and how far it does with Shift.
@@ -191,8 +192,16 @@ impl Sizing {
 
 /// The sizes at the start of a drag or before a key.
 enum Start {
-  Height { from: f32, least: f32 },
-  Widths { least: f32, widths: Vec<f32> },
+  Height {
+    from: f32,
+    least: f32,
+  },
+  Widths {
+    /// The share of each box of the row that is hidden, and none for one that shows.
+    hidden: Vec<Option<f32>>,
+    least: f32,
+    widths: Vec<f32>,
+  },
 }
 
 impl Start {
@@ -223,6 +232,7 @@ impl Start {
       }
       (
         Self::Widths {
+          hidden,
           least,
           widths,
         },
@@ -245,7 +255,7 @@ impl Start {
         Change {
           limit,
           row,
-          size: RowSize::Shares(shares(&widths)),
+          size: RowSize::Shares(shares(&widths, hidden)),
         }
       }
     }
@@ -256,7 +266,9 @@ impl Start {
     let size = match (self, edge) {
       (
         Self::Widths {
-          widths, ..
+          hidden,
+          widths,
+          ..
         },
         Edge::Width(_, place),
       ) => {
@@ -264,8 +276,9 @@ impl Start {
         let half = (widths[place] + widths[place + 1]) / 2.0;
         widths[place] = half;
         widths[place + 1] = half;
-        let is_even = widths.iter().all(|width| (width - half).abs() < 1.0);
-        RowSize::Shares(if is_even { Vec::new() } else { shares(&widths) })
+        let shares = shares(&widths, hidden);
+        let is_even = shares.iter().all(|share| (share - shares[0]).abs() < 0.001);
+        RowSize::Shares(if is_even { Vec::new() } else { shares })
       }
       _ => RowSize::Height(None),
     };
@@ -575,6 +588,7 @@ impl Mako {
       Edge::Width(row, _) => {
         let widths = (0..*self.sizing.flat.get(row)?).map(|place| Some(f32::from(boxes.get(&(row, place))?.width)));
         Some(Start::Widths {
+          hidden: self.hidden_shares(row),
           least: self.least_width(),
           widths: widths.collect::<Option<_>>()?,
         })
@@ -587,6 +601,21 @@ impl Mako {
     self.save_size(cx);
     self.sizing.change = None;
     self.sizing.was = None;
+  }
+
+  /// The share of each box of a row that is hidden, and none for one that shows.
+  fn hidden_shares(&self, row: usize) -> Vec<Option<f32>> {
+    let Screen::Host(_) = self.screen else {
+      let row = self.settings.overview().rows().get(row);
+      return vec![None; row.map_or(0, Vec::len)];
+    };
+    let layout = self.host_layout();
+    let boxes = layout.rows().get(row).map_or(&[][..], Vec::as_slice);
+    let shares = layout.shares(row).unwrap_or_else(|| vec![1.0; boxes.len()]);
+    let whole: f32 = shares.iter().sum();
+    let shares = boxes.iter().zip(shares);
+    let shares = shares.map(|(tabs, share)| self.host_screen.is_hidden(tabs).then_some(share / whole));
+    shares.collect()
   }
 
   fn hold_edge(&mut self, edge: Edge, event: &MouseDownEvent, cx: &mut Context<Self>) {
@@ -653,12 +682,16 @@ impl Mako {
       ) => *from = *height,
       (
         Start::Widths {
-          widths, ..
+          hidden,
+          widths,
+          ..
         },
         Some(RowSize::Shares(shares)),
-      ) if shares.len() == widths.len() => {
-        let whole: f32 = widths.iter().sum();
-        *widths = shares.iter().map(|share| share * whole).collect();
+      ) if shares.len() == hidden.len() => {
+        let shown = shares.iter().zip(&*hidden).filter(|(_, hidden)| hidden.is_none());
+        let shown: Vec<_> = shown.map(|(share, _)| *share).collect();
+        let (room, whole): (f32, f32) = (widths.iter().sum(), shown.iter().sum());
+        *widths = shown.iter().map(|share| share / whole * room).collect();
       }
       _ => {}
     }
@@ -721,7 +754,11 @@ impl Mako {
 
   /// The least width of a box beside another.
   pub(super) fn least_width(&self) -> f32 {
-    NARROWEST * self.width_scale()
+    let least = match self.screen {
+      Screen::Host(_) => NARROWEST.1,
+      _ => NARROWEST.0,
+    };
+    least * self.width_scale()
   }
 
   /// The size of a row as the settings have it.
@@ -805,8 +842,14 @@ fn listed(names: &[&str]) -> String {
   }
 }
 
-/// How much of the whole each width is.
-fn shares(widths: &[f32]) -> Vec<f32> {
+/// The share of each box of a row, where those that show have these widths and the others keep what they had.
+fn shares(widths: &[f32], hidden: &[Option<f32>]) -> Vec<f32> {
   let whole: f32 = widths.iter().sum();
-  widths.iter().map(|width| width / whole).collect()
+  let left = 1.0 - hidden.iter().flatten().sum::<f32>();
+  let mut widths = widths.iter();
+  let shares = hidden.iter().map(|hidden| match hidden {
+    Some(share) => *share,
+    None => widths.next().map_or(0.0, |width| width / whole * left),
+  });
+  shares.collect()
 }

@@ -198,7 +198,14 @@ pub fn panel_title(symbol: Option<&'static Icon>, text: impl Into<SharedString>,
 /// new value moves nothing.
 pub fn parts<const N: usize>(parts: [(String, u8); N], color: Rgba) -> Div {
   let parts = parts.map(|(text, room)| {
-    arrows(&text, color)
+    let has_arrow = text.chars().any(|character| arrow(character, color).is_some());
+    // Words on a line with an arrow do not wrap.
+    let part = if has_arrow {
+      arrows(&text, color)
+    } else {
+      div().text_color(color).child(text)
+    };
+    part
       .min_w(scaled(f32::from(room) * CHARACTER))
       .max_w_full()
       .whitespace_normal()

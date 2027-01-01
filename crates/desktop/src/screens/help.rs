@@ -41,7 +41,7 @@ const KEYS: [(&str, &str, &str); 33] = [
   (
     "Left and Right, on the line under a row",
     "Go to the lines between its graphs. There, Left and Right change the widths, and Up or Down goes back",
-    "Overview",
+    "Overview and host view",
   ),
   ("Esc or m", "Back to the overview", "Anywhere"),
   ("u", "Open Lookup, the containers and ports of every host", "Anywhere"),

@@ -30,7 +30,7 @@ use super::{
   agent_update::is_refused,
   approval::Place,
   overview::{self, cell, row},
-  sizing::EdgeRow,
+  sizing::{self, EdgeRow},
 };
 use crate::{
   app::Mako,
@@ -296,6 +296,11 @@ impl HostScreen {
     self.hover = None;
   }
 
+  /// Whether none of the panels of a box show.
+  pub(super) fn is_hidden(&self, tabs: &[Panel]) -> bool {
+    self.front(tabs).is_none()
+  }
+
   /// The panels of a row that show, from left to right.
   fn visible(&self, row: &[Vec<Panel>]) -> Vec<Panel> {
     row.iter().filter_map(|tabs| self.front(tabs)).collect()
@@ -479,7 +484,11 @@ impl Mako {
     let columns = self.host_columns(window);
     let flat = |row: &Vec<Vec<Panel>>| {
       let visible = self.host_screen.visible(row);
-      usize::from(last_edge(&visible, columns).is_some())
+      match last_edge(&visible, columns) {
+        None => 0,
+        Some(_) if visible.len() > columns => 1,
+        Some(_) => visible.len(),
+      }
     };
     let layout = self.host_layout();
     let rows = layout.rows().iter().filter(|_| has_panels);
@@ -1593,13 +1602,25 @@ impl Mako {
     for (at, row) in layout.rows().iter().enumerate() {
       let visible = screen.visible(row);
       let names: Vec<_> = visible.iter().map(|open| panel_name(*open, Some(snapshot))).collect();
+      let is_flat = visible.len() <= columns;
+      // A hidden panel leaves its room to the others.
+      let shares = layout.shares(at).filter(|_| is_flat);
+      let shares = shares.map(|shares| {
+        let shares = shares.iter().zip(row);
+        let shares = shares.filter(|(_, tabs)| !screen.is_hidden(tabs));
+        shares.map(|(share, _)| *share).collect::<Vec<_>>()
+      });
+      let count = if is_flat { visible.len() } else { columns };
+      let shares = shares.unwrap_or_else(|| vec![1.0; count]);
+      let gaps = 24.0 * (count as f32 - 1.0);
+      let widths = sizing::widths(&shares, available - gaps, self.least_width());
       let edges = last_edge(&visible, columns).map(|stop| EdgeRow {
         at,
         height: layout.height(at),
-        is_flat: false,
+        is_flat,
         names: &names,
         stop,
-        widths: &[],
+        widths: &widths,
       });
       let edges = edges.as_ref().filter(|_| screen.drag.panel.is_none());
       for (index, chunk) in visible.chunks(columns).enumerate() {
@@ -1609,7 +1630,7 @@ impl Mako {
         let height = layout.height(at).filter(|_| !is_list);
         let half = columns > 1 && row.len() == 1 && layout.shares(at).is_some() && !is_list;
         let count = if half { 2 } else { chunk.len() } as f32;
-        let width = (available - 24.0 * (count - 1.0)) / count;
+        let even = (available - 24.0 * (count - 1.0)) / count;
         let boxes = self.sizing.boxes.clone();
         let line = div()
           .flex()
@@ -1621,6 +1642,7 @@ impl Mako {
           })
           .when_some(height, |line, height| line.min_h(px(height as f32)));
         rows = rows.child(line.children(chunk.iter().enumerate().map(|(place, &open)| {
+          let width = if is_flat && !half { widths[place] } else { even };
           let edges = edges.filter(|_| !is_list);
           let edges = edges.map(|row| self.edges(row, first + place, window, cx));
           let panel = match open {
