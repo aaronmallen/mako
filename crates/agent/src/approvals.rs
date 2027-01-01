@@ -280,17 +280,18 @@ impl Unsaved {
 /// Reads the whole list, or nothing of it when any part is wrong.
 pub fn read(folder: &Path) -> Result<Vec<Approval>, Refusal> {
   let path = folder.join(FILE);
+  let unread = |error| Refusal::Unread(path.clone(), error);
   let file = match std::fs::File::open(&path) {
     Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
-    file => file.map_err(|_| Refusal::Damaged)?,
+    file => file.map_err(unread)?,
   };
-  let rights = rights::read(&path).map_err(|_| Refusal::Damaged)?;
+  let rights = rights::read(&path).map_err(unread)?;
   if !rights.is_own || rights.is_written_by_others {
     return Err(Refusal::Damaged);
   }
   let mut text = Vec::new();
   let length = file.take(SIZE_LIMIT + 1).read_to_end(&mut text);
-  if length.map_err(|_| Refusal::Damaged)? as u64 > SIZE_LIMIT {
+  if length.map_err(unread)? as u64 > SIZE_LIMIT {
     return Err(Refusal::Damaged);
   }
   let Contents {
@@ -572,6 +573,21 @@ pub mod tests {
         entry["new"] = 1.into();
         lab.write(&serde_json::json!({"approvals": [entry], "new": {}}).to_string());
         assert_eq!(lab.start().approved(&two), Some(one));
+      }
+
+      #[test]
+      fn it_says_that_it_cannot_read_a_list_and_leaves_that() {
+        let lab = Lab::new();
+        let (one, known) = (id(), key());
+        lab.start().approve(one, known, "desk").unwrap();
+        let block = lab.block();
+        let approvals = lab.start();
+        assert!(matches!(approvals.refusal(), Some(Refusal::Unread(..))));
+        assert_eq!(approvals.approved(&known), None);
+        approvals.approve(id(), key(), "laptop").unwrap_err();
+        assert!(approvals.take_back(one).is_none());
+        drop((approvals, block));
+        assert_eq!(lab.start().approved(&known), Some(one));
       }
 
       #[test]

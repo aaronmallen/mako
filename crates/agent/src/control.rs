@@ -17,7 +17,7 @@ use tokio::{
 };
 
 use crate::{
-  approvals::{Approval, TakenBack},
+  approvals::{self, Approval, TakenBack},
   folder::{self, Refusal},
   requests::{Ended, Requests, Waiting},
 };
@@ -65,6 +65,10 @@ pub enum Answer {
   },
   /// It does not know this question, so a newer version asked it.
   Unknown,
+  /// The agent could not read the list at its start, so nobody counts as approved. The list can be sound.
+  Unread {
+    reason: String,
+  },
 }
 
 /// The end of the way that the agent holds.
@@ -339,8 +343,14 @@ fn carry_out(question: Question, requests: &Requests) -> Answer {
   let ended = |how| Answer::Ended {
     how,
   };
-  if approvals.refusal().is_some() {
-    return Answer::Damaged;
+  match approvals.refusal() {
+    None => {}
+    Some(Refusal::Unread(_, error)) => {
+      return Answer::Unread {
+        reason: approvals::reason(error),
+      };
+    }
+    Some(_) => return Answer::Damaged,
   }
   match question {
     Question::Approvals => {

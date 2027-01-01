@@ -337,6 +337,29 @@ mod approvals {
     }
   }
 
+  #[test]
+  fn it_says_that_it_cannot_read_a_list_and_not_to_delete_it() {
+    let (_folder, state) = state();
+    prepare(&state, &[]);
+    // No program can read a folder as a file.
+    let file = state.join("approvals.json");
+    std::fs::remove_file(&file).unwrap();
+    std::fs::create_dir(&file).unwrap();
+    for is_running in [false, true] {
+      let _agent = is_running.then(|| started(&state));
+      // Only a running agent can approve.
+      let approve = is_running.then_some(&["approve", "7KQ2-M9XD"][..]);
+      for args in [&["approvals"][..], &["revoke", "3fa9c21e"]].into_iter().chain(approve) {
+        let said = command(&state, args);
+        assert_eq!((said.code, said.output.as_str()), (1, ""), "{args:?}");
+        assert!(said.error.contains("cannot read "), "{}", said.error);
+        assert!(said.error.contains("the list may still be sound."), "{}", said.error);
+        assert!(!said.error.contains("delete"), "{}", said.error);
+      }
+      assert!(file.is_dir());
+    }
+  }
+
   #[cfg(unix)]
   #[test]
   fn it_works_only_for_the_owner_of_the_folder() {

@@ -45,6 +45,9 @@ pub enum Refusal {
   Open(PathBuf),
   #[error("cannot tell who may use {}: {}", .0.display(), .1)]
   Unknown(PathBuf, std::io::Error),
+  /// The list can be sound, so nobody should delete it for this.
+  #[error("cannot read {}: {}. So nobody counts as approved", .0.display(), crate::approvals::reason(.1))]
+  Unread(PathBuf, std::io::Error),
   #[error("the commands on this host cannot reach this agent: {0}")]
   Way(std::io::Error),
 }

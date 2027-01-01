@@ -76,13 +76,16 @@ pub async fn approvals(folder: &Path) -> Reply {
       approvals,
     }) => (approvals, true),
     Ok(Answer::Damaged) => return damaged(folder),
+    Ok(Answer::Unread {
+      reason,
+    }) => return unread(folder, &reason),
     Ok(_) => return trouble(folder, Trouble::NoAnswer, "approvals"),
     Err(Trouble::NoAgent) => match approvals::read(folder) {
       Ok(list) => (
         list.into_iter().map(|approval| Listed::new(approval, false)).collect(),
         false,
       ),
-      Err(_) => return damaged(folder),
+      Err(refusal) => return no_list(folder, &refusal),
     },
     Err(problem) => return trouble(folder, problem, "approvals"),
   };
@@ -238,6 +241,9 @@ async fn confirm(folder: &Path, seen: &[Waiting], id: ApprovalId) -> Reply {
       before,
     }) => return approved(id, before),
     Ok(Answer::Damaged) => return damaged(folder),
+    Ok(Answer::Unread {
+      reason,
+    }) => return unread(folder, &reason),
     Ok(Answer::Ended {
       how,
     }) => how,
@@ -355,6 +361,14 @@ fn no_code(typed: &str) -> Reply {
   .with_code(2)
 }
 
+/// Why this command got no list out of the file.
+fn no_list(folder: &Path, refusal: &Refusal) -> Reply {
+  match refusal {
+    Refusal::Unread(_, error) => unread(folder, &approvals::reason(error)),
+    _ => damaged(folder),
+  }
+}
+
 fn not_approved() -> Reply {
   Reply::shown(format!(
     "Not approved. Nothing changed.\nIf the codes differed, somebody may be between that Mako and this host.\nDo not \
@@ -421,6 +435,9 @@ async fn refuse(folder: &Path, id: ApprovalId) -> Reply {
       },
     ) => not_approved(),
     Ok(Answer::Damaged) => damaged(folder),
+    Ok(Answer::Unread {
+      reason,
+    }) => unread(folder, &reason),
     Ok(_) => trouble(folder, Trouble::Unsure, "approve"),
     Err(problem) => trouble(folder, problem, "approve"),
   }
@@ -430,6 +447,9 @@ async fn refuse(folder: &Path, id: ApprovalId) -> Reply {
 async fn requests(folder: &Path) -> Result<Vec<Waiting>, Reply> {
   match control::ask(folder, Question::Requests).await {
     Ok(Answer::Damaged) => Err(damaged(folder)),
+    Ok(Answer::Unread {
+      reason,
+    }) => Err(unread(folder, &reason)),
     Ok(Answer::Requests {
       requests,
     }) => Ok(requests),
@@ -455,7 +475,7 @@ fn revoke_alone(folder: &Path, id: ApprovalId) -> Option<Reply> {
   match approvals::read(folder) {
     Ok(list) if list.iter().all(|approval| approval.id != id) => return Some(not_there()),
     Ok(_) => {}
-    Err(_) => return Some(damaged(folder)),
+    Err(refusal) => return Some(no_list(folder, &refusal)),
   }
   let approvals = match folder::hold_within(folder, Duration::from_millis(200)) {
     Ok(hold) => Approvals::open(Ok(hold)),
@@ -463,8 +483,8 @@ fn revoke_alone(folder: &Path, id: ApprovalId) -> Option<Reply> {
     Err(Refusal::Unknown(_, error)) => return Some(not_written(&approvals::reason(&error))),
     Err(refusal) => return Some(trouble(folder, refusal.into(), &format!("revoke {id}"))),
   };
-  if approvals.refusal().is_some() {
-    return Some(damaged(folder));
+  if let Some(refusal) = approvals.refusal() {
+    return Some(no_list(folder, refusal));
   }
   Some(match approvals.take_back(id) {
     None => not_there(),
@@ -494,6 +514,9 @@ fn revoke_alone(folder: &Path, id: ApprovalId) -> Option<Reply> {
 fn revoked(folder: &Path, id: ApprovalId, answer: Answer) -> Reply {
   match answer {
     Answer::Damaged => damaged(folder),
+    Answer::Unread {
+      reason,
+    } => unread(folder, &reason),
     Answer::NotListed => not_listed(&id.to_string()),
     Answer::Revoked {
       is_connected,
@@ -627,6 +650,15 @@ fn trouble(folder: &Path, trouble: Trouble, command: &str) -> Reply {
     ),
   };
   Reply::error(&text)
+}
+
+/// The list may be sound, so this does not say to delete it.
+fn unread(folder: &Path, reason: &str) -> Reply {
+  Reply::error(&format!(
+    "cannot read {}: {reason}. So nobody counts as approved, but the list may still be sound. Make sure that the user \
+     the agent runs as can read that file. Then restart the agent, or try again if none runs.",
+    folder.join(approvals::FILE).display()
+  ))
 }
 
 /// Every request that waits, in columns.

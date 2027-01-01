@@ -58,7 +58,7 @@ it offers none.
 - **Nobody else can read `identity.json`.** The agent does not repair this, since somebody may know the key by then. To
   start with a new one, stop the agent, delete the file and start the agent again.
 - **`approvals.json` is sound.** With a wrong or repeated ID or key, or when others can write to it, nobody counts as
-  approved, and the agent leaves the file as it is.
+  approved, and the agent leaves the file as it is. The same goes for a file that it cannot read.
 
 On Windows, the system and its administrators may have access, as root has on Unix. On macOS, the agent looks at the
 mode of a file and at its access list, which `chmod +a` adds and `chmod -N` takes away.

@@ -34,6 +34,8 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
 - When Mako cannot read all of the docs folder for a while, such as on a slow share, it now says so and tries again. It
   could forget to rename the docs of a host and leave them under the old name.
 - When `nvidia-smi` fails once, the GPUs of a host no longer go away for a minute.
+- When `mako-agent` cannot read its list of approvals, it now says why. It called the list damaged and told you to
+  delete it, although it could be sound.
 
 ### Security
 
