@@ -382,7 +382,7 @@ fn fresh() -> Result<ItemId, Error> {
 
 #[cfg(test)]
 mod tests {
-  use mako_config::{History, Host, Units};
+  use mako_config::{File, History, Host, Layout, Units};
   use mako_model::{Bytes, KnownAgent, Region};
   use mako_stand_in::leaks;
 
@@ -574,6 +574,31 @@ mod tests {
         assert_eq!(after.units(), Units::Decimal);
         assert_eq!(after.docs(), before.docs());
         assert_eq!(after.history(), History::Week);
+      }
+
+      #[test]
+      fn it_keeps_the_rows_and_tabs_of_a_matching_host_alone() {
+        let names = [["cpu", "gpu"].as_slice(), &["memory"]].map(|tabs| tabs.iter().map(ToString::to_string).collect());
+        let layout = Layout::from_names(vec![names.to_vec()]);
+        assert!(layout.is_some());
+        let folder = tempfile::tempdir().unwrap();
+        let settings = File::new(Some(folder.path().join("config.toml"))).unwrap();
+        let box_host = host("box", SourceType::Ssh).with_layout(layout.clone());
+        let before = Settings::default().with_host(box_host).unwrap();
+        settings.save(&Settings::default(), &before).unwrap();
+        let before = settings.load().unwrap();
+        let export = Export::new(&before, &ShownSetup::default(), 1).unwrap();
+        let mut older = export.clone();
+        older.hosts[0].layout = None;
+        older.hosts[0].sizes = None;
+        for export in [&export, &older] {
+          let after = plan(&before, export).settings(&before).unwrap();
+          settings.save(&before, &after).unwrap();
+          assert_eq!(settings.load().unwrap().hosts()[0].layout(), &layout);
+        }
+        older.hosts[0].address = Some("other.lan".into());
+        let after = plan(&before, &older).settings(&before).unwrap();
+        assert_eq!(after.hosts()[0].layout(), &None);
       }
     }
   }
