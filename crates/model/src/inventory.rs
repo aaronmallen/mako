@@ -115,8 +115,7 @@ impl Inventory {
       return self.clone();
     };
     let (facts, old) = (self.facts(), shown.facts());
-    let facts = facts
-      .clone()
+    let facts = Facts::default()
       .with_addresses(kept(facts.addresses(), Some(old.addresses())))
       .with_computer(kept(facts.computer(), Some(old.computer())))
       .with_cpu(kept(facts.cpu(), Some(old.cpu())))
@@ -125,8 +124,7 @@ impl Inventory {
       .with_kernel(kept(facts.kernel(), Some(old.kernel())))
       .with_memory(kept(facts.memory(), Some(old.memory())))
       .with_system(kept(facts.system(), Some(old.system())));
-    self
-      .clone()
+    Self::default()
       .with_apps(kept(self.apps(), Some(shown.apps())))
       .with_containers(kept_sources(self.containers(), shown.containers()))
       .with_facts(facts)
