@@ -2,6 +2,7 @@
 
 use std::{
   collections::VecDeque,
+  io::ErrorKind,
   path::{Path, PathBuf},
   sync::Arc,
   time::{Duration, Instant},
@@ -12,7 +13,7 @@ use mako_model::{Inventory, Look, Response};
 use tokio::sync::watch;
 
 use crate::{
-  approvals::reason,
+  Error,
   change_log::{ChangeLog, Entries},
 };
 
@@ -22,6 +23,40 @@ const CHANGES_CHUNK: usize = 256 * 1024;
 const RETRY: Duration = Duration::from_secs(600);
 /// How often to check the clock. A timer stands still while a computer sleeps, so one for an hour would come late.
 const STEP: Duration = Duration::from_secs(5);
+
+/// Why a look failed.
+#[derive(Debug)]
+struct Failure {
+  /// For the log of the agent alone. It can name the state folder, and so the user.
+  logged: String,
+  /// For everyone who can reach the agent.
+  told: String,
+}
+
+impl Failure {
+  /// What went wrong with the change log. Others hear only what kind of error it was.
+  fn new(what: &str, error: &Error) -> Self {
+    let kind = match error {
+      Error::Io(error) => error.kind(),
+      Error::Persist(error) => error.error.kind(),
+      _ => ErrorKind::Other,
+    };
+    Self {
+      logged: format!("{what}: {error}"),
+      told: format!("{what}: {kind}"),
+    }
+  }
+}
+
+impl From<String> for Failure {
+  /// What went wrong with reading the host, which names no folder of the agent.
+  fn from(reason: String) -> Self {
+    Self {
+      logged: reason.clone(),
+      told: reason,
+    }
+  }
+}
 
 /// What the looks found so far.
 #[derive(Clone, Debug, Default)]
@@ -93,7 +128,7 @@ impl News {
         let entries = changes.next_part(CHANGES_CHUNK);
         let failure = changes.failure.take().map(|error| {
           eprintln!("mako-agent: cannot read the change log: {error}");
-          reason(&error)
+          error.kind().to_string()
         });
         let is_last = entries.is_empty() || failure.is_some();
         if is_last {
@@ -141,12 +176,12 @@ struct Watcher {
 
 impl Watcher {
   /// Says so once, and not again with each try.
-  fn fail(&self, reason: String) {
+  fn fail(&self, failure: Failure) {
     self.latest.send_if_modified(|latest| {
-      let is_new = latest.failure.as_ref() != Some(&reason);
+      let is_new = latest.failure.as_ref() != Some(&failure.told);
       if is_new {
-        eprintln!("mako-agent: the look at this host failed: {reason}");
-        latest.failure = Some(reason);
+        eprintln!("mako-agent: the look at this host failed: {}", failure.logged);
+        latest.failure = Some(failure.told);
       }
       is_new
     });
@@ -165,7 +200,7 @@ impl Watcher {
           log.insert(opened)
         }
         Err(error) => {
-          self.fail(format!("cannot open the change log: {error}"));
+          self.fail(Failure::new("cannot open the change log", &error));
           return;
         }
       },
@@ -174,18 +209,18 @@ impl Watcher {
     if self.not_before.is_none() && !log.is_due(now) {
       return;
     }
-    let result = read().and_then(|inventory| {
+    let result = read().map_err(Failure::from).and_then(|inventory| {
       let saved = log.push(mako_model::now().max(now), inventory);
-      saved.map_err(|error| format!("cannot save the change log: {error}"))
+      saved.map_err(|error| Failure::new("cannot save the change log", &error))
     });
     match result {
       Ok(()) => {
         self.not_before = None;
         self.latest.send_replace(Latest::of(log));
       }
-      Err(reason) => {
+      Err(failure) => {
         self.not_before = Some(Instant::now() + RETRY);
-        self.fail(reason);
+        self.fail(failure);
       }
     }
   }
@@ -234,6 +269,53 @@ pub fn turn_off(folder: &Path) {
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  mod failure {
+    use super::*;
+
+    mod new {
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      #[test]
+      fn it_tells_others_no_path() {
+        let text = "/home/ann/changes.jsonl belongs to another user";
+        let error = std::io::Error::new(ErrorKind::PermissionDenied, text);
+        let failure = Failure::new("cannot open the change log", &error.into());
+        assert_eq!(failure.told, "cannot open the change log: permission denied");
+        assert!(failure.logged.contains(text));
+      }
+    }
+  }
+
+  mod news {
+    use super::*;
+
+    mod next {
+      use super::*;
+
+      #[tokio::test]
+      async fn it_tells_others_no_path() {
+        let folder = tempfile::tempdir().unwrap();
+        let (_sender, latest) = watch::channel(Latest::default());
+        let mut news = News::new(Looks {
+          folder: folder.path().into(),
+          latest,
+        });
+        let text = format!("{} is gone", folder.path().display());
+        news.changes = Some(Entries::failed(std::io::Error::other(text)));
+        let Some(Response::Changes {
+          failure: Some(failure),
+          ..
+        }) = news.next().await
+        else {
+          panic!("no failure");
+        };
+        assert!(!failure.contains(folder.path().to_str().unwrap()), "{failure}");
+      }
+    }
+  }
 
   mod watcher {
     use super::*;

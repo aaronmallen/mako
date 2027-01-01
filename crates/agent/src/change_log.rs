@@ -284,7 +284,10 @@ fn lock(path: &Path) -> Result<Option<File>, Error> {
   };
   match file.try_lock() {
     Ok(()) => Ok(Some(file)),
-    Err(TryLockError::WouldBlock) => Err(std::io::Error::other("another agent uses the change log").into()),
+    Err(TryLockError::WouldBlock) => {
+      let text = "another agent uses the change log";
+      Err(std::io::Error::new(ErrorKind::ResourceBusy, text).into())
+    }
     Err(TryLockError::Error(_)) => Ok(None),
   }
 }
