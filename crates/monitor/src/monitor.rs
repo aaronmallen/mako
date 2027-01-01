@@ -2926,7 +2926,15 @@ pub mod tests {
         lab.look(&ssh("pi", 1), "6.2");
         lab.monitor.edit_host("pi", ssh("berry", 1), "").unwrap();
         lab.monitor.remove_host("nas").unwrap();
+        // Mako cannot read at first which folder the new name has.
+        let store = &lab.monitor.store;
+        let record = store.files("berry").unwrap();
+        assert!(store.keep_files("berry", &record, "damaged").unwrap());
         rename(&away, &docs);
+        lab.monitor.keeper.follow_settings();
+        until(&|docs| matches!(docs.problem, Some(Problem::Other(_))));
+        assert_eq!(lab.monitor.docs().returned, None);
+        assert!(store.keep_files("berry", "damaged", &record).unwrap());
         lab.monitor.keeper.follow_settings();
         let expected = Returned {
           removed: vec!["nas".into()],

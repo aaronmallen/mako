@@ -733,30 +733,39 @@ impl Writer {
     if !std::mem::replace(&mut self.has_folder, true) {
       self.enter_folder();
     }
+    let is_back = lock(&self.docs).problem.is_some();
+    let names: BTreeSet<String> = settings.hosts().iter().map(|host| host.name().clone()).collect();
+    let known = self.known.clone().filter(|(known, _)| known == root);
+    let known = known.map(|(_, names)| names);
     let opened = open(&settings).and_then(|folder| {
       if self.swept != *root {
         folder.sweep()?;
         self.swept.clone_from(root);
       }
-      Ok(())
-    });
-    if let Err(problem) = opened {
-      self.swept = PathBuf::new();
-      let mut docs = lock(&self.docs);
-      if docs.problem.as_ref() != Some(&problem) {
-        log::warn!("{}: {problem}", root.display());
-        docs.problem = Some(problem);
+      // Until this works, the names and the folders of before stay, so that the next try can tell the same.
+      match &known {
+        Some(known) if is_back => self.returned(&settings, known, &names),
+        _ => Ok(Returned::default()),
       }
-      return;
-    }
-    let is_back = lock(&self.docs).problem.take().is_some();
-    let names: BTreeSet<String> = settings.hosts().iter().map(|host| host.name().clone()).collect();
-    let known = self.known.replace((root.clone(), names.clone()));
-    let known = known.filter(|(known, _)| known == root).map(|(_, names)| names);
-    if is_back && let Some(known) = &known {
-      let returned = self.returned(&settings, known, &names);
+    });
+    let returned = match opened {
+      Err(problem) => {
+        self.swept = PathBuf::new();
+        let mut docs = lock(&self.docs);
+        if docs.problem.as_ref() != Some(&problem) {
+          log::warn!("{}: {problem}", root.display());
+          docs.problem = Some(problem);
+        }
+        return;
+      }
+      Ok(returned) => returned,
+    };
+    self.known = Some((root.clone(), names.clone()));
+    {
+      let mut docs = lock(&self.docs);
+      docs.problem = None;
       if returned != Returned::default() {
-        lock(&self.docs).returned = Some(returned);
+        docs.returned = Some(returned);
       }
     }
     lock(&self.docs).hosts.retain(|name, _| names.contains(name));
@@ -880,11 +889,16 @@ impl Writer {
 
   /// Tells the hosts that were renamed from those that were removed while the folder was gone. A host that has the
   /// folder of an old name is that host.
-  fn returned(&self, settings: &Settings, known: &BTreeSet<String>, names: &BTreeSet<String>) -> Returned {
-    let new = settings.hosts().iter().filter(|host| !known.contains(host.name()));
-    let folders: BTreeSet<String> = new
-      .filter_map(|host| self.files.record(host).ok()?.1.folder().clone())
-      .collect();
+  fn returned(
+    &self,
+    settings: &Settings,
+    known: &BTreeSet<String>,
+    names: &BTreeSet<String>,
+  ) -> Result<Returned, Problem> {
+    let mut folders = BTreeSet::new();
+    for new in settings.hosts().iter().filter(|host| !known.contains(host.name())) {
+      folders.extend(self.files.record(new)?.1.folder().clone());
+    }
     let mut returned = Returned::default();
     for name in known.difference(names) {
       let docs = lock(&self.docs).hosts.get(name).and_then(|docs| docs.folder.clone());
@@ -896,7 +910,7 @@ impl Writer {
         None => {}
       }
     }
-    returned
+    Ok(returned)
   }
 
   fn run(mut self, inbox: &Receiver<Order>) {
