@@ -63,6 +63,7 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
   other file up to 64 MiB, and says when one is too large.
 - A Sentry destination at Sentry itself now always uses `https://`, also when a dot ends the host in the DSN, as in
   `http://key@sentry.io./0`. Its key went over the network in the open.
+- The error for an address that Mako cannot use no longer repeats the address, which can hold a password or a key.
 
 ## [26.12.4] - 2026-12-31
 

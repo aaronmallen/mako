@@ -4,10 +4,10 @@ use getset::{CopyGetters, Getters, WithSetters};
 use serde::{Deserialize, Serialize};
 use url::Url;
 
-/// Why an address is no good, in words for the user.
+/// Why an address is no good, in words for the user. It never repeats the address, since that can hold a password.
 #[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
 #[error("{0}")]
-pub struct AddressError(String);
+pub struct AddressError(&'static str);
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -69,12 +69,7 @@ impl Target {
 
   /// The host to connect to, with the user in front for SSH, and the port.
   pub fn endpoint(&self) -> Result<(String, Option<u16>), AddressError> {
-    let invalid = || {
-      AddressError(format!(
-        "{}: use an address such as box.lan or box.lan:7332",
-        self.address
-      ))
-    };
+    let invalid = || AddressError("use an address such as box.lan or box.lan:7332");
     if self.address.parse::<std::net::Ipv6Addr>().is_ok() {
       return Ok((self.address.clone(), None));
     }
@@ -122,11 +117,47 @@ impl Target {
           && url.query().is_none()
           && url.fragment().is_none()
       })
-      .ok_or_else(|| {
-        AddressError(format!(
-          "{}: use the address of the TrueNAS web page, such as https://nas.lan",
-          self.address
-        ))
-      })
+      .ok_or(AddressError(
+        "use the address of the TrueNAS web page, such as https://nas.lan",
+      ))
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  mod target {
+    use super::*;
+
+    /// Checks that an error gives an example and no word of the address.
+    fn check(error: &AddressError, example: &str) {
+      let printed = format!("{error} {error:?}");
+      assert!(printed.contains(example) && !printed.contains("0000"), "{printed}");
+    }
+
+    mod endpoint {
+      use super::*;
+
+      #[test]
+      fn it_repeats_no_secret_of_a_wrong_address() {
+        for address in ["sam:0000@box.lan", "box.lan/?key=0000", "https://sam:0000@box.lan"] {
+          let error = Target::new("box", address, SourceType::Agent).endpoint().unwrap_err();
+          check(&error, "box.lan:7332");
+        }
+      }
+    }
+
+    mod url {
+      use super::*;
+
+      #[test]
+      fn it_repeats_no_secret_of_a_wrong_address() {
+        for address in ["https://sam:0000@nas.lan", "https://nas.lan/?key=0000"] {
+          let error = Target::new("nas", address, SourceType::TrueNas).url().unwrap_err();
+          check(&error, "https://nas.lan");
+        }
+      }
+    }
   }
 }
