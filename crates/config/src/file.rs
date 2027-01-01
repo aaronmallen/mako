@@ -376,14 +376,6 @@ mod tests {
       }
 
       #[test]
-      fn it_keeps_a_left_approval_whose_reason_a_later_version_wrote() {
-        let list = "left_approvals = [{ address = 'pi.lan', host = 'pi', id = '3fa9c21e', why = 'moved' }]";
-        let settings = file(list).1.load().unwrap();
-        let why = settings.left_approvals()[0].why;
-        assert!(why == crate::LeftReason::Unknown && !why.is_certain());
-      }
-
-      #[test]
       fn it_counts_a_theme_that_is_no_name_as_absent() {
         for value in ["3", "true", "['nord']", "{ name = 'nord' }", "''"] {
           let source = format!("theme_dark = {value} # mine\ntheme_light = 'nord'\n{HOSTS}");
@@ -397,6 +389,14 @@ mod tests {
           let saved = std::fs::read_to_string(file.path()).unwrap();
           assert!(saved.contains(&format!("theme_dark = {value} # mine")), "{saved}");
         }
+      }
+
+      #[test]
+      fn it_keeps_a_left_approval_whose_reason_a_later_version_wrote() {
+        let list = "left_approvals = [{ address = 'pi.lan', host = 'pi', id = '3fa9c21e', why = 'moved' }]";
+        let settings = file(list).1.load().unwrap();
+        let why = settings.left_approvals()[0].why;
+        assert!(why == crate::LeftReason::Unknown && !why.is_certain());
       }
 
       #[test]
@@ -849,23 +849,6 @@ mod tests {
       }
 
       #[test]
-      fn it_keeps_the_form_of_a_redraw_time() {
-        let (_directory, file) = file("redraw = '0.5s' # fast\n");
-        let before = file.load().unwrap();
-        file
-          .save(
-            &before,
-            &before.clone().with_background_update(!before.background_update()),
-          )
-          .unwrap();
-        assert!(
-          std::fs::read_to_string(file.path())
-            .unwrap()
-            .starts_with("redraw = '0.5s' # fast\n")
-        );
-      }
-
-      #[test]
       fn it_keeps_the_earlier_overview_after_a_move_and_reset() {
         use mako_model::Metric;
 
@@ -902,6 +885,23 @@ mod tests {
         std::fs::write(file.path(), future).unwrap();
         let legacy: Old = Compote::from(Toml::path(file.path())).extract().unwrap();
         assert_eq!(&legacy.overview, before.overview());
+      }
+
+      #[test]
+      fn it_keeps_the_form_of_a_redraw_time() {
+        let (_directory, file) = file("redraw = '0.5s' # fast\n");
+        let before = file.load().unwrap();
+        file
+          .save(
+            &before,
+            &before.clone().with_background_update(!before.background_update()),
+          )
+          .unwrap();
+        assert!(
+          std::fs::read_to_string(file.path())
+            .unwrap()
+            .starts_with("redraw = '0.5s' # fast\n")
+        );
       }
 
       #[test]

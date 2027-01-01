@@ -368,31 +368,6 @@ mod tests {
     }
 
     #[test]
-    fn it_refuses_sizes_that_do_not_fit_their_row() {
-      let (settings, setup) = crate::setup::tests::filled();
-      let export = json_value(&Export::new(&settings, &setup, 7).unwrap());
-      assert!(parse(&export).is_ok());
-      for (key, value) in [
-        ("height", json!(-1)),
-        ("height", json!("tall")),
-        ("row", json!([["gpu"], ["cpu"]])),
-        ("shares", json!([0.5])),
-        ("shares", json!([0.5, 2.0])),
-        ("unknown", json!(1)),
-      ] {
-        for (part, at) in [("options", "/options/graph_sizes/0"), ("host 1", "/hosts/0/sizes/0")] {
-          let mut input = export.clone();
-          input.pointer_mut(at).unwrap()[key] = value.clone();
-          let error = parse(&input).unwrap_err();
-          assert!(
-            matches!(&error, Refusal::Broken(what) if what == part),
-            "{part} {key}: {error}"
-          );
-        }
-      }
-    }
-
-    #[test]
     fn it_refuses_a_cut_or_deep_file() {
       for end in 0..SAVED.trim_ascii_end().len() {
         assert!(Export::parse(&SAVED[..end]).is_err(), "{end}");
@@ -439,6 +414,31 @@ mod tests {
         assert!(matches!(parse(&input), Err(Refusal::Duplicate { .. })), "{key}");
         input[key] = Value::Array(vec![first; limit + 1]);
         assert!(matches!(parse(&input), Err(Refusal::TooLarge)));
+      }
+    }
+
+    #[test]
+    fn it_refuses_sizes_that_do_not_fit_their_row() {
+      let (settings, setup) = crate::setup::tests::filled();
+      let export = json_value(&Export::new(&settings, &setup, 7).unwrap());
+      assert!(parse(&export).is_ok());
+      for (key, value) in [
+        ("height", json!(-1)),
+        ("height", json!("tall")),
+        ("row", json!([["gpu"], ["cpu"]])),
+        ("shares", json!([0.5])),
+        ("shares", json!([0.5, 2.0])),
+        ("unknown", json!(1)),
+      ] {
+        for (part, at) in [("options", "/options/graph_sizes/0"), ("host 1", "/hosts/0/sizes/0")] {
+          let mut input = export.clone();
+          input.pointer_mut(at).unwrap()[key] = value.clone();
+          let error = parse(&input).unwrap_err();
+          assert!(
+            matches!(&error, Refusal::Broken(what) if what == part),
+            "{part} {key}: {error}"
+          );
+        }
       }
     }
   }

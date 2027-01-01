@@ -343,16 +343,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn it_moves_a_key_into_the_shared_entry_and_leaves_the_old_one() {
-      let entries = Memory::holding(&[("nas nas.lan", "1-key")]);
-      assert_eq!(load_text(&entries, "nas nas.lan").as_deref(), Some("1-key"));
-      assert_eq!(load_text(&entries, "nas nas.lan").as_deref(), Some("1-key"));
-      assert_eq!(entries.reads("nas nas.lan"), 1);
-      assert_eq!(entries.shared(), keys(&[("nas nas.lan", "1-key")]));
-      assert_eq!(entries.entry("nas nas.lan").as_deref(), Some("1-key"));
-    }
-
-    #[test]
     fn it_moves_a_key_at_the_next_read_when_the_shared_entry_did_not_take_it() {
       let entries = Memory::holding(&[("nas nas.lan", "1-key")]);
       entries.is_full.store(true, Ordering::SeqCst);
@@ -362,6 +352,16 @@ mod tests {
       entries.is_full.store(false, Ordering::SeqCst);
       assert_eq!(load_text(&entries, "nas nas.lan").as_deref(), Some("1-key"));
       assert_eq!(entries.shared(), keys(&[("nas nas.lan", "1-key")]));
+    }
+
+    #[test]
+    fn it_moves_a_key_into_the_shared_entry_and_leaves_the_old_one() {
+      let entries = Memory::holding(&[("nas nas.lan", "1-key")]);
+      assert_eq!(load_text(&entries, "nas nas.lan").as_deref(), Some("1-key"));
+      assert_eq!(load_text(&entries, "nas nas.lan").as_deref(), Some("1-key"));
+      assert_eq!(entries.reads("nas nas.lan"), 1);
+      assert_eq!(entries.shared(), keys(&[("nas nas.lan", "1-key")]));
+      assert_eq!(entries.entry("nas nas.lan").as_deref(), Some("1-key"));
     }
 
     #[test]
