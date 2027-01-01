@@ -222,6 +222,7 @@ impl Themes {
     let path = self.path(name).ok_or(SaveError::Theme(ThemeError::OddName))?;
     std::fs::create_dir_all(&self.folder)?;
     let _turn = self.take_turn()?;
+    let was_link = path.is_symlink();
     let is_there = match self.source(name) {
       Err(ThemeError::Gone) => false,
       Err(error) => return Err(SaveError::Theme(error)),
@@ -238,20 +239,33 @@ impl Themes {
         .permissions();
       (target, Some(rights))
     } else {
-      (path, None)
+      (path.clone(), None)
     };
-    let file = half_written(&target, rights, text)?;
+    let file = half_written(&target, rights, text)?.into_temp_path();
     #[cfg(test)]
     tests::act_meanwhile();
-    match self.source(name) {
-      Err(ThemeError::Gone) => {}
-      Err(error) => return Err(SaveError::Theme(error)),
-      Ok(now) if now != old => return Ok(Some(now)),
-      Ok(_) => {}
+    let now = match self.source(name) {
+      Err(ThemeError::Gone) if !was_link => {
+        return match file.persist_noclobber(&target) {
+          Err(error) if error.error.kind() == ErrorKind::AlreadyExists => {
+            self.source(name).map(Some).map_err(SaveError::Theme)
+          }
+          result => result.map(|()| None).map_err(|error| error.error.into()),
+        };
+      }
+      now => now.map_err(SaveError::Theme)?,
+    };
+    // The name leads to another file than before, even if that one holds the same text.
+    if !is_there || std::fs::canonicalize(&path)? != target {
+      return Ok(Some(now));
+    }
+    let now = read_source(&target).map_err(SaveError::Theme)?;
+    if now != old {
+      return Ok(Some(now));
     }
     // Another program that saves the file in the moment before this still loses its text. No system can compare and
     // replace a file in one step.
-    std::fs::rename(file.into_temp_path(), target)?;
+    std::fs::rename(&file, target)?;
     Ok(None)
   }
 
@@ -736,6 +750,19 @@ mod tests {
       }
 
       #[test]
+      fn it_keeps_a_theme_that_just_came() {
+        // The text that Mako knew is no reason to write over the new file.
+        for late in ["late", GOOD] {
+          let (_directory, themes) = themes(&[]);
+          let path = themes.folder().join("nord.theme");
+          meanwhile(move || std::fs::write(&path, late).unwrap());
+          assert_eq!(themes.save("nord", GOOD.as_bytes(), b"new"), Ok(Some(late.into())));
+          assert_eq!(themes.source("nord").unwrap(), late.as_bytes());
+          assert_eq!(files(&themes), ["nord.theme"]);
+        }
+      }
+
+      #[test]
       fn it_leaves_the_old_file_after_a_stop() {
         let (_directory, themes) = themes(&[("nord.theme", GOOD)]);
         meanwhile(|| panic!("a stop"));
@@ -812,6 +839,34 @@ mod tests {
         meanwhile(move || std::fs::remove_file(&path).unwrap());
         assert_eq!(themes.save("nord", b"new", b"newer"), Ok(None));
         assert_eq!(themes.source("nord").unwrap(), b"newer");
+      }
+
+      #[cfg(unix)]
+      #[test]
+      fn it_writes_nothing_once_the_link_leads_elsewhere() {
+        use std::os::unix::fs::symlink;
+
+        for second in [Some("second"), Some(GOOD), None] {
+          let (directory, themes) = themes(&[]);
+          let [one, two] = ["one", "two"].map(|name| directory.path().join(name));
+          std::fs::write(&one, GOOD).unwrap();
+          std::fs::write(&two, second.unwrap_or_default()).unwrap();
+          let link = themes.folder().join("linked.theme");
+          symlink(&one, &link).unwrap();
+          let (first, other) = (one.clone(), two.clone());
+          meanwhile(move || {
+            std::fs::write(&first, "late").unwrap();
+            std::fs::remove_file(&link).unwrap();
+            if second.is_some() {
+              symlink(&other, &link).unwrap();
+            }
+          });
+          let result = themes.save("linked", GOOD.as_bytes(), b"new");
+          let expected = second.map(|text| Some(text.into()));
+          assert_eq!(result, expected.ok_or(SaveError::Theme(ThemeError::Gone)));
+          assert_eq!(std::fs::read(&one).unwrap(), b"late");
+          assert_eq!(std::fs::read(&two).unwrap(), second.unwrap_or_default().as_bytes());
+        }
       }
     }
   }

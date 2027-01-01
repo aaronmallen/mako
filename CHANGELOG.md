@@ -32,6 +32,8 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
 
 ### Fixed
 
+- When another program changes where the link of a theme leads while you save the theme, Mako no longer writes over the
+  file that the link led to.
 - Damage to the list of what an import still needs no longer lets Mako use an old key of a host. Mako keeps the parts of
   the list that it can read, and asks for the key of each TrueNAS host when it cannot tell which ones are old.
 - When two Makos repair a damaged key at once, the second one now keeps the key that the first one made, so agents need
