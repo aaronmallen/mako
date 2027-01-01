@@ -340,6 +340,9 @@ pub struct Server {
   pub cpu_name: Option<String>,
   pub description: String,
   pub docs_tab: Option<DocsTab>,
+  /// As in the settings. A file of an older Mako has none, so Latency and Load show.
+  #[serde(default, skip_serializing_if = "Vec::is_empty")]
+  pub hidden_panels: Vec<Panel>,
   #[serde(skip_serializing_if = "Option::is_none")]
   pub interface: Option<String>,
   /// Holds nothing for the first layout, and is absent from a file of an older Mako.
@@ -371,6 +374,7 @@ impl Server {
       .with_panels(self.panels.clone())
       .with_shows_docs(self.shows_docs);
     host.cpu_name = self.cpu_name.clone();
+    host.hidden_panels = self.hidden_panels.clone();
     host.validate()?;
     Ok(host)
   }
@@ -421,10 +425,11 @@ impl TryFrom<&Host> for Server {
       cpu_name: host.cpu_name().clone().filter(|_| remote),
       description: host.description().clone(),
       docs_tab: host.docs_tab(),
+      hidden_panels: once(&host.hidden_panels),
       interface: host.interface().clone().filter(|_| remote),
       layout: Some(host.layout().clone().map(|layout| layout.with_sizes(&[]))),
       name: host.name().clone(),
-      panels: host.panels().as_deref().map(once),
+      panels: host.panels.as_deref().map(once),
       shows_docs: host.shows_docs(),
       sizes: Some(host.layout().as_ref().map(Layout::sizes).unwrap_or_default()),
       source: host.source(),
@@ -509,7 +514,7 @@ mod tests {
       .with_docs_tab(Some(DocsTab::Notes))
       .with_description("Server".into())
       .with_layout(Some(
-        Layout::first(&Panel::ALL, &Panel::ALL).with_height(0, Some(300.0)),
+        Layout::first(&Panel::FIRST, &Panel::ALL).with_height(0, Some(300.0)),
       ))
       .with_shows_docs(true);
     host.cpu_name = Some("CPU".into());
@@ -773,6 +778,8 @@ mod tests {
       "memory",
       "storage",
       "network",
+      "latency",
+      "load",
       "tasks"
     ],
     "redraw": "1s",

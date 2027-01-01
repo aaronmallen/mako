@@ -1762,7 +1762,10 @@ pub mod tests {
             .lines()
             .filter(|line| line.starts_with("layout = "))
             .collect::<Vec<_>>(),
-          vec![r#"layout = [[["cpu", "gpu"]], [["memory"], ["storage"]], [["network"]], [["tasks"]]]"#; 2]
+          vec![
+            r#"layout = [[["cpu", "gpu"]], [["memory"], ["storage"]], [["network"], ["latency"], ["load"]], [["tasks"]]]"#;
+            2
+          ]
         );
         drop(monitor);
         let monitor = open(&folder);
@@ -1821,7 +1824,7 @@ pub mod tests {
         add(&monitor, "a");
         let clear = || monitor.change_layout("a", &[], |_| None).unwrap();
         let shown = [Cpu, Memory, Storage, Network, Tasks];
-        let first = Layout::first(&Panel::ALL, &shown);
+        let first = Layout::first(&Panel::FIRST, &shown);
         let moved = first.moved(Tasks, Cpu, Place::Above).unwrap();
         let change = || {
           monitor
@@ -3739,7 +3742,7 @@ pub mod tests {
 
       fn panels(monitor: &Monitor) -> Vec<Option<Vec<Panel>>> {
         let settings = monitor.settings();
-        settings.hosts().iter().map(|host| host.panels().clone()).collect()
+        settings.hosts().iter().map(Host::panels).collect()
       }
 
       #[test]

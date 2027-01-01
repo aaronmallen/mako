@@ -8,8 +8,8 @@ use crate::ui::corner;
 
 #[derive(Default)]
 pub(super) struct Drag {
-  bars: [Rc<Cell<Bounds<Pixels>>>; 6],
-  boxes: [Rc<Cell<Bounds<Pixels>>>; 6],
+  bars: [Rc<Cell<Bounds<Pixels>>>; Panel::ALL.len()],
+  boxes: [Rc<Cell<Bounds<Pixels>>>; Panel::ALL.len()],
   last: Option<(Pixels, Instant)>,
   offset: Pixels,
   pub(super) panel: Option<Panel>,

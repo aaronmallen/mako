@@ -106,6 +106,10 @@ pub struct Host {
   #[getset(get_copy = "pub", set_with = "pub")]
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub(crate) docs_tab: Option<DocsTab>,
+  /// The panels of `Panel::LATER` that its host view hides. A file with `panels` and without this is from a Mako that
+  /// did not have them, so both show.
+  #[serde(default, deserialize_with = "read_hidden", skip_serializing_if = "Vec::is_empty")]
+  pub(crate) hidden_panels: Vec<Panel>,
   /// Stays the same over a rename. A host from a file that has none takes one made from its name, so that every program
   /// that reads the file finds the same.
   #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -127,8 +131,8 @@ pub struct Host {
   pub(crate) layout: Option<Layout<Panel>>,
   #[getset(get = "pub")]
   name: String,
-  /// The panels its host view opens with. It is absent until the user shows or hides one, and empty when all are hidden.
-  #[getset(get = "pub", set_with = "pub")]
+  /// The panels its host view opens with, without those of `Panel::LATER`. It is absent until the user shows or hides
+  /// one, and empty when all are hidden.
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub(crate) panels: Option<Vec<Panel>>,
   /// Whether its page showed its docs last, in place of the live panels.
@@ -155,6 +159,7 @@ impl Host {
       cpu_name: None,
       description: String::new(),
       docs_tab: None,
+      hidden_panels: Vec::new(),
       id: ItemId::random().ok(),
       interface: None,
       key_name: None,
@@ -186,6 +191,17 @@ impl Host {
   /// What tells this host apart from others, also after a rename.
   pub fn id(&self) -> ItemId {
     self.id.unwrap_or_else(|| id_of(&self.name))
+  }
+
+  /// The panels its host view opens with, or nothing until the user shows or hides one.
+  pub fn panels(&self) -> Option<Vec<Panel>> {
+    let mut panels = self.panels.clone()?;
+    for panel in Panel::LATER {
+      if !self.hidden_panels.contains(&panel) && !panels.contains(&panel) {
+        panels.push(panel);
+      }
+    }
+    Some(panels)
   }
 
   /// What the code that reads hosts needs to know about this one.
@@ -236,6 +252,17 @@ impl Host {
     self.layout = layout;
     self
   }
+
+  /// Sets which panels its host view opens with.
+  pub fn with_panels(mut self, panels: Option<Vec<Panel>>) -> Self {
+    let is_later = |panel: &Panel| Panel::LATER.contains(panel);
+    self.hidden_panels = panels.as_ref().map_or_else(Vec::new, |shown| {
+      let later = Panel::LATER.into_iter();
+      later.filter(|panel| !shown.contains(panel)).collect()
+    });
+    self.panels = panels.map(|shown| shown.into_iter().filter(|panel| !is_later(panel)).collect());
+    self
+  }
 }
 
 /// The ID of a host that has none in the file, made from its name by FNV-1a, which gives the same in every version.
@@ -244,6 +271,19 @@ fn id_of(name: &str) -> ItemId {
     (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
   });
   hash.to_be_bytes().into()
+}
+
+/// Leaves out what this version does not know.
+fn read_hidden<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Vec<Panel>, D::Error> {
+  let Lenient::Known(names) = Lenient::<Vec<Lenient<Panel>>>::deserialize(deserializer)? else {
+    log::warn!("the hidden panels of a host are damaged, so Mako shows them");
+    return Ok(Vec::new());
+  };
+  let panels = names.into_iter().filter_map(|name| match name {
+    Lenient::Known(panel) => Some(panel),
+    Lenient::Other(_) => None,
+  });
+  Ok(panels.collect())
 }
 
 fn read_layout<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<Layout<Panel>>, D::Error> {

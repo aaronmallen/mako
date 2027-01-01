@@ -126,7 +126,7 @@ pub struct HostScreen {
   reset_layout: bool,
   showing_containers: HashSet<String>,
   sort: TaskSort,
-  tab_focus: [FocusHandle; 6],
+  tab_focus: [FocusHandle; Panel::ALL.len()],
   task_focus: Cell<Option<usize>>,
   task_scroll: ScrollHandle,
   tips: [Values; Panel::ALL.len() + 1],
@@ -211,9 +211,7 @@ impl HostScreen {
     self.host = host.map(Host::id);
     self.reset_layout = false;
     self.layout = host.and_then(|host| host.layout().clone());
-    self.panels = host
-      .and_then(|host| host.panels().clone())
-      .unwrap_or_else(|| Panel::ALL.to_vec());
+    self.panels = host.and_then(Host::panels).unwrap_or_else(|| Panel::ALL.to_vec());
     self.stop_filter(window, cx);
   }
 
@@ -958,6 +956,7 @@ impl Mako {
           let panel = match open {
             Panel::Cpu => self.cpu_panel(host, snapshot, width, cx),
             Panel::Gpu => self.gpu_panel(host, snapshot, cx),
+            Panel::Latency | Panel::Load => self.panel_box(open, snapshot, cx),
             Panel::Memory => self.memory_panel(host, snapshot, cx),
             Panel::Network => self.network_panel(host, snapshot, cx),
             Panel::Storage => self.storage_panel(host, snapshot, cx),
@@ -1204,6 +1203,8 @@ fn panel_icon(panel: Panel) -> &'static Icon {
   match panel {
     Panel::Cpu => metric_icon(Metric::Cpu),
     Panel::Gpu => metric_icon(Metric::Gpu),
+    Panel::Latency => metric_icon(Metric::Latency),
+    Panel::Load => metric_icon(Metric::Load),
     Panel::Memory => metric_icon(Metric::Memory),
     Panel::Network => metric_icon(Metric::Network),
     Panel::Storage => metric_icon(Metric::Disk),
@@ -1215,6 +1216,8 @@ fn panel_name(panel: Panel, snapshot: Option<&Snapshot>) -> &'static str {
   match panel {
     Panel::Cpu => "CPU",
     Panel::Gpu => "GPU",
+    Panel::Latency => "Latency",
+    Panel::Load => "Load",
     Panel::Memory => "Memory",
     Panel::Network => "Network",
     Panel::Storage => storage_title(snapshot),

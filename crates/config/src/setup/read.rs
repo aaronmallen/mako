@@ -68,17 +68,24 @@ pub fn parse(bytes: &[u8]) -> Result<Export, Refusal> {
   let (mut has_local, mut ids, mut names) = (false, HashSet::new(), HashSet::new());
   for (i, server) in export.hosts.iter().enumerate() {
     let wrong = || broken(&format!("host {}", i + 1));
+    // An older file has no Latency and no Load. Mako adds them on read, and the sizes beside it fit without them.
+    let layout = server.layout.clone().map(|layout| {
+      if json_value(&layout) == raw["hosts"][i]["layout"] {
+        return layout;
+      }
+      layout.as_ref().map(Layout::without_later)
+    });
     if server.approval && server.source != SourceType::Agent
       || server.source == SourceType::Local
         && (raw["hosts"][i].get("address").is_some() || server.cpu_name.is_some() || server.interface.is_some())
       || server.panels.as_ref().is_some_and(|panels| repeated(panels))
-      || server
-        .layout
+      || repeated(&server.hidden_panels)
+      || layout
         .as_ref()
         .is_some_and(|layout| json_value(layout) != raw["hosts"][i]["layout"])
       || !matches_sizes(
         &server.sizes,
-        server.layout.as_ref().and_then(Option::as_ref),
+        layout.as_ref().and_then(Option::as_ref),
         &raw["hosts"][i]["sizes"],
       )
     {
@@ -275,6 +282,8 @@ mod tests {
           "layout",
           json!([[["cpu", "gpu", "memory", "storage", "network", "tasks", "fan"]]]),
         ),
+        ("hosts", "hidden_panels", json!(["load", "load"])),
+        ("hosts", "layout", json!([[["latency"], ["load"]]])),
         ("hosts", "panels", json!(["cpu", "cpu"])),
         ("hosts", "sizes", json!([{"height":300,"row":[["cpu"]]}])),
         ("hosts", "source", json!("ssh")),
@@ -367,6 +376,50 @@ mod tests {
       let (settings, setup) = crate::setup::tests::filled();
       let export = Export::new(&settings, &setup, 7).unwrap();
       assert_eq!(Export::parse(&export.bytes().unwrap()).unwrap(), export);
+    }
+
+    #[test]
+    fn it_gives_latency_and_load_to_a_host_of_an_older_file() {
+      use Panel::{Cpu, Latency, Load};
+
+      // The file of 26.12.3 names the panels that show, and no layout.
+      let host = parse(&saved()).unwrap().hosts[0].host().unwrap();
+      assert_eq!((host.panels(), host.layout()), (Some(vec![Cpu, Latency, Load]), &None));
+      let mut input = saved();
+      input["hosts"][0]["layout"] = json!([[["network"], ["cpu"]], [["gpu", "memory"]], [["storage"]], [["tasks"]]]);
+      input["hosts"][0]["sizes"] = json!([
+        {"height": 300, "row": [["network"], ["cpu"]], "shares": [0.75, 0.25]},
+        {"row": [["gpu", "memory"]]},
+        {"row": [["storage"]]},
+        {"row": [["tasks"]]},
+      ]);
+      let host = parse(&input).unwrap().hosts[0].host().unwrap();
+      let layout = host.layout().as_ref().unwrap();
+      assert_eq!(layout.rows()[1], [[Latency], [Load]]);
+      assert_eq!(
+        (
+          layout.rows().len(),
+          layout.height(0),
+          layout.shares(0),
+          layout.height(1)
+        ),
+        (5, Some(300), Some(vec![0.75, 0.25]), None)
+      );
+    }
+
+    #[test]
+    fn it_keeps_which_of_latency_and_load_a_host_hides() {
+      use Panel::{Cpu, Latency, Load};
+
+      for shown in [vec![Cpu, Load], vec![Latency], vec![], vec![Cpu, Latency, Load]] {
+        let host = Host::new("box", "box.lan", SourceType::Ssh).unwrap();
+        let settings = Settings::default()
+          .with_host(host.with_panels(Some(shown.clone())))
+          .unwrap();
+        let export = Export::new(&settings, &ShownSetup::default(), 1).unwrap();
+        let read = Export::parse(&export.bytes().unwrap()).unwrap();
+        assert_eq!(read.hosts[0].host().unwrap().panels(), Some(shown));
+      }
     }
 
     #[test]

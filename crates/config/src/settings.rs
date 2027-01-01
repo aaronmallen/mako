@@ -8,7 +8,7 @@ use std::{
 use getset::{CopyGetters, Getters, WithSetters};
 use jiff::{ZonedDateTime, fmt::strtime};
 use mako_model::{ApprovalId, Item, ItemId, Metric};
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::{
   Error, Gem, Host, Layout, LeftApproval, OwnTheme, SourceType, Temperature,
@@ -167,6 +167,8 @@ pub enum NetworkUnits {
 pub enum Panel {
   Cpu,
   Gpu,
+  Latency,
+  Load,
   Memory,
   Network,
   Storage,
@@ -175,14 +177,31 @@ pub enum Panel {
 }
 
 impl Panel {
-  pub const ALL: [Self; 6] = [
+  /// In the order of their numbers on the page of a host.
+  pub const ALL: [Self; 8] = [
     Self::Cpu,
     Self::Gpu,
     Self::Memory,
     Self::Storage,
     Self::Network,
     Self::Tasks,
+    Self::Latency,
+    Self::Load,
   ];
+  /// In the order of a page that nobody arranged.
+  pub const FIRST: [Self; 8] = [
+    Self::Cpu,
+    Self::Gpu,
+    Self::Memory,
+    Self::Storage,
+    Self::Network,
+    Self::Latency,
+    Self::Load,
+    Self::Tasks,
+  ];
+  /// What 26.12.4 does not know. It refuses a whole settings file that names one in `panels` or `panel_order`, so Mako
+  /// writes them in neither.
+  pub(crate) const LATER: [Self; 2] = [Self::Latency, Self::Load];
 }
 
 /// Tenths of a second, from one through a hundred.
@@ -329,8 +348,12 @@ pub struct Settings {
   /// Kept as it was for versions that know only the original metrics.
   #[getset(skip)]
   overview: Layout,
-  /// The order of the panels in a host view. Panels it leaves out come last.
+  /// The order of the panels in a host view. Panels it leaves out come last, but for `Panel::LATER`, which follow
+  /// Network.
+  // shortcut: a place that somebody gave Latency or Load here by hand gets lost when an import writes the order, until
+  // no Mako in use is as old as 26.12.4.
   #[getset(get = "pub")]
+  #[serde(serialize_with = "write_order")]
   panel_order: Vec<Panel>,
   #[getset(get_copy = "pub")]
   redraw: Redraw,
@@ -357,11 +380,20 @@ impl Settings {
   /// Puts panels in the order the user chose, each once.
   pub fn arranged(&self, panels: &[Panel]) -> Vec<Panel> {
     let mut arranged = Vec::new();
-    for panel in self.panel_order.iter().chain(&Panel::ALL) {
-      if panels.contains(panel) && !arranged.contains(panel) {
+    let rest = Panel::ALL.iter().filter(|panel| !Panel::LATER.contains(panel));
+    for panel in self.panel_order.iter().chain(rest) {
+      if !arranged.contains(panel) {
         arranged.push(*panel);
       }
     }
+    for (panel, before) in Panel::LATER.into_iter().zip([Panel::Network, Panel::Latency]) {
+      if !arranged.contains(&panel)
+        && let Some(at) = arranged.iter().position(|other| *other == before)
+      {
+        arranged.insert(at + 1, panel);
+      }
+    }
+    arranged.retain(|panel| panels.contains(panel));
     arranged
   }
 
@@ -442,7 +474,8 @@ impl Settings {
       .find(|old| old.name() == name)
       .ok_or_else(|| Error::Invalid(format!("There is no host named {name}.")))?;
     let color = host.color.or(old.color);
-    let (cpu_name, interface, panels) = (old.cpu_name.take(), old.interface.take(), old.panels.take());
+    let (cpu_name, interface) = (old.cpu_name.take(), old.interface.take());
+    let (hidden_panels, panels) = (std::mem::take(&mut old.hidden_panels), old.panels.take());
     let (layout, sizes) = (old.layout.take(), std::mem::take(&mut old.sizes));
     let (docs_tab, shows_docs) = (old.docs_tab, old.shows_docs);
     let id = old.id();
@@ -460,7 +493,10 @@ impl Settings {
     old.interface = old.interface.take().or(interface);
     old.layout = layout;
     old.sizes = sizes;
-    old.panels = old.panels.take().or(panels);
+    if old.panels.is_none() {
+      old.hidden_panels = hidden_panels;
+      old.panels = panels;
+    }
     old.docs_tab = old.docs_tab.or(docs_tab);
     old.id = Some(id);
     old.shows_docs |= shows_docs;
@@ -621,7 +657,7 @@ impl Default for Settings {
       network_units: NetworkUnits::default(),
       orb: None,
       overview: Layout::default(),
-      panel_order: Panel::ALL.to_vec(),
+      panel_order: Panel::FIRST.to_vec(),
       redraw: Redraw::default(),
       temperature: Temperature::default(),
       text_size: TextSize::default(),
@@ -759,6 +795,10 @@ fn with_new_codes(format: &str) -> String {
   parts.collect::<Vec<_>>().join("%%")
 }
 
+fn write_order<S: Serializer>(order: &[Panel], serializer: S) -> Result<S::Ok, S::Error> {
+  serializer.collect_seq(order.iter().filter(|panel| !Panel::LATER.contains(panel)))
+}
+
 #[cfg(test)]
 mod tests {
   use super::*;
@@ -841,6 +881,27 @@ mod tests {
         let settings = Settings::default().with_panel_order(order.into());
         let panels = settings.arranged(&[Panel::Cpu, Panel::Gpu, Panel::Memory]);
         assert_eq!(panels, [Panel::Memory, Panel::Cpu, Panel::Gpu]);
+      }
+
+      #[test]
+      fn it_puts_latency_and_load_after_network_when_the_order_leaves_them_out() {
+        use Panel::{Cpu, Gpu, Latency, Load, Memory, Network, Storage, Tasks};
+
+        let arranged = |order: &[Panel]| {
+          let settings = Settings::default().with_panel_order(order.into());
+          settings.arranged(&Panel::ALL)
+        };
+        assert_eq!(Settings::default().arranged(&Panel::ALL), Panel::FIRST);
+        // The order that an older Mako writes, and one that names only some.
+        assert_eq!(arranged(&Panel::ALL[..6]), Panel::FIRST);
+        assert_eq!(
+          arranged(&[Network, Tasks, Cpu]),
+          [Network, Latency, Load, Tasks, Cpu, Gpu, Memory, Storage]
+        );
+        assert_eq!(
+          arranged(&[Latency, Tasks]),
+          [Latency, Load, Tasks, Cpu, Gpu, Memory, Storage, Network]
+        );
       }
 
       #[test]

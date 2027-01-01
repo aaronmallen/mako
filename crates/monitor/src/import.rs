@@ -1028,7 +1028,7 @@ mod tests {
               if settings {
                 before = before.with_host(host("old", SourceType::Ssh)).unwrap();
               }
-              let layout = Layout::first(&Panel::ALL, &Panel::ALL).with_height(0, Some(300.0));
+              let layout = Layout::first(&Panel::FIRST, &Panel::ALL).with_height(0, Some(300.0));
               let after = Settings::default()
                 .with_graph_titles(false)
                 .with_host(host("new", SourceType::Ssh).with_layout(Some(layout.clone())))

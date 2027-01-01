@@ -536,7 +536,7 @@ pub mod tests {
           (host.name().as_str(), host.interface().as_deref()),
           ("pi", Some("eth0"))
         );
-        assert_eq!(host.panels(), &None);
+        assert_eq!(host.panels(), None);
         file
           .save(&settings, &settings.clone().with_redraw(crate::Redraw::TWO))
           .unwrap();
@@ -828,7 +828,7 @@ pub mod tests {
 
       #[test]
       fn it_keeps_old_and_new_panel_settings_until_the_layout_changes() {
-        use crate::Panel::{Cpu, Gpu, Memory, Network, Storage, Tasks};
+        use crate::Panel::{Cpu, Gpu, Latency, Load, Memory, Network, Storage, Tasks};
 
         let layout = "layout = [[[ 'gpu', 'new' ]]] # keep";
         for line in ["", layout] {
@@ -837,7 +837,7 @@ pub mod tests {
           let before = file.load().unwrap();
           let host = &before.hosts()[2];
           assert_eq!(before.arranged(&[Cpu, Gpu]), [Gpu, Cpu]);
-          assert_eq!(host.panels(), &Some(vec![Tasks]));
+          assert_eq!(host.panels(), Some(vec![Tasks, Latency, Load]));
           if line.is_empty() {
             assert_eq!(host.layout(), &None);
           } else {
@@ -849,6 +849,7 @@ pub mod tests {
                 vec![vec![Memory]],
                 vec![vec![Storage]],
                 vec![vec![Network]],
+                vec![vec![Latency], vec![Load]],
                 vec![vec![Tasks]]
               ]
             );
@@ -864,6 +865,67 @@ pub mod tests {
             (!line.is_empty()).then_some(line)
           );
         }
+      }
+
+      #[test]
+      fn it_keeps_latency_and_load_out_of_what_an_older_mako_refuses() {
+        use crate::Panel::{Cpu, Gpu, Latency, Load, Memory, Network, Storage, Tasks};
+
+        /// How 26.12.4 reads a file. Each name that it does not know in `panels` or `panel_order` is an error.
+        #[derive(serde::Deserialize)]
+        struct Old {
+          hosts: Vec<OldHost>,
+          #[serde(default)]
+          panel_order: Vec<OldPanel>,
+        }
+
+        #[derive(serde::Deserialize)]
+        struct OldHost {
+          panels: Option<Vec<OldPanel>>,
+        }
+
+        #[derive(Debug, PartialEq, serde::Deserialize)]
+        #[serde(rename_all = "lowercase")]
+        enum OldPanel {
+          Cpu,
+          Gpu,
+          Memory,
+          Network,
+          Storage,
+          Tasks,
+        }
+
+        // The file of an older Mako says nothing of the two, so both show.
+        let (_directory, file) = file(&format!("{HOSTS}panels = ['cpu', 'tasks']\n"));
+        let mut before = file.load().unwrap();
+        assert_eq!(before.hosts()[2].panels(), Some(vec![Cpu, Tasks, Latency, Load]));
+        for (shown, hidden) in [
+          (vec![Cpu, Tasks, Load], Some(r#"hidden_panels = ["latency"]"#)),
+          (vec![], Some(r#"hidden_panels = ["latency", "load"]"#)),
+          (vec![Gpu, Latency, Load], None),
+        ] {
+          let after = before
+            .clone()
+            .with_panel_order(vec![Tasks, Network, Latency, Load, Cpu, Gpu, Memory, Storage])
+            .with_changed_host_by("nas", |host| host.with_panels(Some(shown.clone())));
+          file.save(&before, &after).unwrap();
+          let text = std::fs::read_to_string(file.path()).unwrap();
+          assert_eq!(text.lines().find(|line| line.starts_with("hidden_panels")), hidden);
+          before = file.load().unwrap();
+          assert_eq!(before.hosts(), after.hosts());
+          assert_eq!(before.hosts()[2].panels(), Some(shown.clone()));
+          assert_eq!(before.arranged(&Panel::ALL), after.arranged(&Panel::ALL));
+          let old: Old = Compote::from(Toml::path(file.path())).extract().unwrap();
+          assert_eq!(old.panel_order.len(), 6);
+          assert_eq!(
+            old.hosts[2].panels.as_ref().unwrap().len(),
+            shown.iter().filter(|panel| !matches!(panel, Latency | Load)).count()
+          );
+        }
+        // An older Mako leaves the key that it does not know when it changes the other one.
+        let source = format!("{HOSTS}hidden_panels = ['load', 'later']\npanels = ['gpu']\n");
+        std::fs::write(file.path(), source).unwrap();
+        assert_eq!(file.load().unwrap().hosts()[2].panels(), Some(vec![Gpu, Latency]));
       }
 
       #[test]
@@ -1069,7 +1131,7 @@ pub mod tests {
             let layout = host
               .layout()
               .clone()
-              .unwrap_or_else(|| Layout::first(&Panel::ALL, &Panel::ALL));
+              .unwrap_or_else(|| Layout::first(&Panel::FIRST, &Panel::ALL));
             host.with_layout(Some(layout.with_height(0, Some(height))))
           })
         };
@@ -1175,7 +1237,7 @@ pub mod tests {
         let (_directory, file) = file(HOSTS);
         let before = file.load().unwrap();
         let overview = before.overview().clone().with_height(0, Some(300.0));
-        let first = Layout::first(&Panel::ALL, &Panel::ALL);
+        let first = Layout::first(&Panel::FIRST, &Panel::ALL);
         let with_layout = |layout| {
           before
             .clone()

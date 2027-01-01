@@ -161,16 +161,24 @@ impl Layout {
 }
 
 impl Layout<Panel> {
-  /// Pair the shown panels as on a wide page. Hidden panels keep a row without taking a place in a pair.
+  /// Pair the shown panels as on a wide page. One that is left over joins the pair before it, on the same side of the
+  /// list. Hidden panels keep a row without taking a place in a pair.
   pub fn first(order: &[Panel], shown: &[Panel]) -> Self {
     let mut rows: Vec<Vec<Vec<Panel>>> = Vec::new();
-    let mut open: Option<usize> = None;
+    let (mut open, mut pair) = (None, None);
+    let close = |rows: &mut Vec<Vec<Vec<Panel>>>, open: Option<usize>, pair: Option<usize>| {
+      if let Some((open, pair)) = open.zip(pair) {
+        let left = rows.remove(open);
+        rows[pair].extend(left);
+      }
+    };
     for &panel in order {
       if shown.contains(&panel) {
         if panel == Panel::Tasks {
-          open = None;
+          close(&mut rows, open.take(), pair.take());
         } else if let Some(index) = open.take() {
           rows[index].push(vec![panel]);
+          pair = Some(index);
           continue;
         } else {
           open = Some(rows.len());
@@ -178,6 +186,7 @@ impl Layout<Panel> {
       }
       rows.push(vec![vec![panel]]);
     }
+    close(&mut rows, open, pair);
     Self::plain(rows)
   }
 
@@ -194,7 +203,21 @@ impl Layout<Panel> {
     self
   }
 
-  /// Ignore names from newer versions and give each missing panel its own row.
+  /// The rows without the panels of `Panel::LATER`, as an older Mako has them.
+  pub(crate) fn without_later(&self) -> Self {
+    let mut rows = self.rows.clone();
+    for row in &mut rows {
+      row
+        .iter_mut()
+        .for_each(|tabs| tabs.retain(|tab| !Panel::LATER.contains(tab)));
+      row.retain(|tabs| !tabs.is_empty());
+    }
+    rows.retain(|row| !row.is_empty());
+    Self::plain(rows)
+  }
+
+  /// Ignore names from newer versions and give each missing panel its own row. Those of `Panel::LATER` share one under
+  /// Network.
   pub fn from_names(names: Vec<Vec<Vec<String>>>) -> Option<Self> {
     let mut rows = Vec::new();
     let mut missing = Panel::ALL.to_vec();
@@ -226,7 +249,15 @@ impl Layout<Panel> {
     if rows.is_empty() {
       return None;
     }
+    let (later, missing): (Vec<_>, Vec<_>) = missing.into_iter().partition(|panel| Panel::LATER.contains(panel));
     rows.extend(missing.into_iter().map(|panel| vec![vec![panel]]));
+    if !later.is_empty() {
+      let network = rows
+        .iter()
+        .position(|row| row.iter().flatten().any(|tab| *tab == Panel::Network));
+      let under = network.map_or(rows.len(), |row| row + 1);
+      rows.insert(under, later.into_iter().map(|panel| vec![panel]).collect());
+    }
     Some(Self::plain(rows))
   }
 }
@@ -730,7 +761,7 @@ mod tests {
   }
 
   mod panel_layout {
-    use Panel::{Cpu, Gpu, Memory, Network, Storage, Tasks};
+    use Panel::{Cpu, Gpu, Latency, Load, Memory, Network, Storage, Tasks};
 
     use super::*;
 
@@ -739,73 +770,99 @@ mod tests {
 
       use super::*;
 
+      fn alone(rows: &[&[Panel]]) -> Vec<Vec<Vec<Panel>>> {
+        let boxes = rows.iter().map(|row| row.iter().map(|panel| vec![*panel]).collect());
+        boxes.collect()
+      }
+
+      /// The rows of the first order with some panels hidden.
       fn rows(hidden: &[Panel]) -> Vec<Vec<Vec<Panel>>> {
         let shown: Vec<_> = Panel::ALL.into_iter().filter(|panel| !hidden.contains(panel)).collect();
-        Layout::first(&Panel::ALL, &shown).rows
+        Layout::first(&Panel::FIRST, &shown).rows
       }
 
       #[test]
-      fn it_keeps_hidden_panels_in_order_without_counting_them_in_pairs() {
+      fn it_joins_what_is_left_over_to_the_pair_before_it() {
         assert_eq!(
-          rows(&[Cpu]),
-          [
-            vec![vec![Cpu]],
-            vec![vec![Gpu], vec![Memory]],
-            vec![vec![Storage], vec![Network]],
-            vec![vec![Tasks]]
-          ]
+          rows(&[Gpu, Latency]),
+          alone(&[&[Cpu, Memory], &[Gpu], &[Storage, Network, Load], &[Latency], &[Tasks]])
         );
         assert_eq!(
-          rows(&[Gpu]),
-          [
-            vec![vec![Cpu], vec![Memory]],
-            vec![vec![Gpu]],
-            vec![vec![Storage], vec![Network]],
-            vec![vec![Tasks]]
-          ]
+          rows(&[Memory, Storage, Network, Latency]),
+          alone(&[
+            &[Cpu, Gpu, Load],
+            &[Memory],
+            &[Storage],
+            &[Network],
+            &[Latency],
+            &[Tasks]
+          ])
         );
-        assert_eq!(
-          rows(&[Tasks]),
-          [
-            vec![vec![Cpu], vec![Gpu]],
-            vec![vec![Memory], vec![Storage]],
-            vec![vec![Network]],
-            vec![vec![Tasks]]
-          ]
-        );
-        assert_eq!(
-          rows(&Panel::ALL),
-          [
-            vec![vec![Cpu]],
-            vec![vec![Gpu]],
-            vec![vec![Memory]],
-            vec![vec![Storage]],
-            vec![vec![Network]],
-            vec![vec![Tasks]]
-          ]
-        );
+        // With no pair before it, it stays alone.
+        let hidden = [Cpu, Gpu, Memory, Storage, Latency, Load, Tasks];
+        assert!(rows(&hidden).iter().all(|row| row.len() == 1));
+      }
+
+      #[test]
+      fn it_keeps_each_hidden_panel_in_its_place_without_counting_it() {
+        for (hidden, expected) in [
+          (
+            Cpu,
+            [
+              &[Cpu][..],
+              &[Gpu, Memory],
+              &[Storage, Network],
+              &[Latency, Load],
+              &[Tasks],
+            ],
+          ),
+          (
+            Gpu,
+            [&[Cpu, Memory], &[Gpu], &[Storage, Network], &[Latency, Load], &[Tasks]],
+          ),
+          (
+            Memory,
+            [&[Cpu, Gpu], &[Memory], &[Storage, Network], &[Latency, Load], &[Tasks]],
+          ),
+          (
+            Storage,
+            [&[Cpu, Gpu], &[Memory, Network], &[Storage], &[Latency, Load], &[Tasks]],
+          ),
+          (
+            Network,
+            [&[Cpu, Gpu], &[Memory, Storage], &[Network], &[Latency, Load], &[Tasks]],
+          ),
+          (
+            Latency,
+            [&[Cpu, Gpu], &[Memory, Storage], &[Network, Load], &[Latency], &[Tasks]],
+          ),
+          (
+            Load,
+            [&[Cpu, Gpu], &[Memory, Storage], &[Network, Latency], &[Load], &[Tasks]],
+          ),
+        ] {
+          assert_eq!(rows(&[hidden]), alone(&expected), "{hidden:?}");
+        }
+        assert_eq!(rows(&[Tasks]), rows(&[]));
+        assert_eq!(rows(&Panel::ALL), Panel::FIRST.map(|panel| vec![vec![panel]]));
       }
 
       #[test]
       fn it_starts_a_new_row_on_each_side_of_tasks() {
         assert_eq!(
           rows(&[]),
-          [
-            vec![vec![Cpu], vec![Gpu]],
-            vec![vec![Memory], vec![Storage]],
-            vec![vec![Network]],
-            vec![vec![Tasks]]
-          ]
+          alone(&[&[Cpu, Gpu], &[Memory, Storage], &[Network, Latency, Load], &[Tasks]])
         );
-        let order = [Gpu, Tasks, Network, Memory, Storage, Cpu];
+        let order = [Gpu, Tasks, Network, Latency, Load, Memory, Storage, Cpu];
         assert_eq!(
           Layout::first(&order, &Panel::ALL).rows(),
-          [
-            vec![vec![Gpu]],
-            vec![vec![Tasks]],
-            vec![vec![Network], vec![Memory]],
-            vec![vec![Storage], vec![Cpu]]
-          ]
+          alone(&[&[Gpu], &[Tasks], &[Network, Latency], &[Load, Memory], &[Storage, Cpu]])
+        );
+        // What is left over joins no row on the other side of the list.
+        let order = [Cpu, Gpu, Tasks, Memory];
+        assert_eq!(
+          Layout::first(&order, &Panel::ALL).rows(),
+          alone(&[&[Cpu, Gpu], &[Tasks], &[Memory]])
         );
       }
     }
@@ -833,12 +890,51 @@ mod tests {
             vec![vec![Cpu]],
             vec![vec![Memory]],
             vec![vec![Storage]],
-            vec![vec![Network]]
+            vec![vec![Network]],
+            vec![vec![Latency], vec![Load]]
           ]
         );
         assert_eq!(
           layout.moved(Cpu, Gpu, Place::Left).unwrap().rows()[0],
           [vec![Tasks], vec![Cpu], vec![Gpu]]
+        );
+      }
+
+      #[test]
+      fn it_puts_latency_and_load_under_the_row_with_network() {
+        let read = |rows: &[&[&[&str]]]| {
+          let names = rows.iter().map(|row| {
+            let boxes = row.iter().map(|tabs| tabs.iter().map(|&tab| tab.to_owned()).collect());
+            boxes.collect()
+          });
+          Layout::from_names(names.collect()).unwrap().rows
+        };
+        assert_eq!(
+          read(&[
+            &[&["cpu"], &["gpu", "network"]],
+            &[&["tasks"]],
+            &[&["memory"], &["storage"]]
+          ]),
+          [
+            vec![vec![Cpu], vec![Gpu, Network]],
+            vec![vec![Latency], vec![Load]],
+            vec![vec![Tasks]],
+            vec![vec![Memory], vec![Storage]]
+          ]
+        );
+        // One that the file has stays where it is.
+        assert_eq!(
+          read(&[
+            &[&["load", "cpu"], &["gpu"]],
+            &[&["network"]],
+            &[&["memory"], &["storage"], &["tasks"]]
+          ]),
+          [
+            vec![vec![Load, Cpu], vec![Gpu]],
+            vec![vec![Network]],
+            vec![vec![Latency]],
+            vec![vec![Memory], vec![Storage], vec![Tasks]]
+          ]
         );
       }
 
@@ -871,6 +967,12 @@ mod tests {
         ])
       }
 
+      fn full() -> Layout<Panel> {
+        let mut layout = layout();
+        layout.rows.push(vec![vec![Latency], vec![Load]]);
+        Layout::plain(layout.rows)
+      }
+
       #[test]
       fn it_keeps_each_panel_once_and_fits_every_row() {
         for tab in Panel::ALL {
@@ -884,7 +986,7 @@ mod tests {
               Place::Right,
               Place::Tabs,
             ] {
-              if let Some(result) = layout().moved(tab, onto, place) {
+              if let Some(result) = full().moved(tab, onto, place) {
                 let panels: Vec<_> = result.rows().iter().flatten().flatten().copied().collect();
                 assert_eq!(panels.len(), Panel::ALL.len());
                 assert!(Panel::ALL.iter().all(|panel| panels.contains(panel)));
@@ -953,8 +1055,8 @@ mod tests {
 
       #[test]
       fn it_halves_only_a_shown_panel_that_is_alone() {
-        let shown = [Cpu, Gpu, Memory, Tasks];
-        let layout = Layout::first(&Panel::ALL, &shown).with_halves(&shown);
+        let shown = [Cpu, Tasks];
+        let layout = Layout::first(&Panel::FIRST, &shown).with_halves(&shown);
         let shares: Vec<_> = layout
           .rows()
           .iter()
@@ -963,11 +1065,20 @@ mod tests {
           .collect();
         assert_eq!(
           shares,
-          [(2, None), (1, Some(vec![0.5])), (1, None), (1, None), (1, None)]
+          [
+            (1, Some(vec![0.5])),
+            (1, None),
+            (1, None),
+            (1, None),
+            (1, None),
+            (1, None),
+            (1, None),
+            (1, None)
+          ]
         );
         // A panel that comes beside it takes half of the row, as anywhere.
-        let moved = layout.moved(Network, Memory, Place::Left).unwrap();
-        assert_eq!((moved.rows()[1].len(), moved.shares(1)), (2, None));
+        let moved = layout.moved(Network, Cpu, Place::Left).unwrap();
+        assert_eq!((moved.rows()[0].len(), moved.shares(0)), (2, None));
       }
     }
   }

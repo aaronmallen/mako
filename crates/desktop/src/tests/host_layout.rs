@@ -359,7 +359,7 @@ fn it_keeps_a_drag_during_readings_and_uses_the_panels_shown_at_drop() {
     .collect::<Vec<_>>();
   let first = Layout::first(&Panel::ALL, &shown);
   assert_eq!(layout(&stage), first.moved(Panel::Tasks, Panel::Cpu, Place::Above));
-  assert_eq!(stage.monitor.settings().hosts()[0].panels(), &Some(shown));
+  assert_eq!(stage.monitor.settings().hosts()[0].panels(), Some(shown));
   stage.press(&["2"]);
   assert_eq!(
     stage.area("panel-Gpu").top(),
@@ -679,7 +679,7 @@ fn it_resets_with_all_panels_hidden_and_keeps_them_hidden() {
   stage.press(&["1", "2", "3", "4", "5", "6"]);
   stage.click("reset-host-layout");
   assert_eq!(layout(&stage), None);
-  assert_eq!(stage.monitor.settings().hosts()[0].panels(), &Some(vec![]));
+  assert_eq!(stage.monitor.settings().hosts()[0].panels(), Some(vec![]));
   assert!(!stage.shows("panel-Cpu"));
   stage.press(&["1"]);
   assert!(stage.shows("panel-Cpu") && !stage.shows("reset-host-layout"));
