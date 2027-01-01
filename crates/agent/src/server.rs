@@ -187,7 +187,8 @@ fn connection(socket: &Stream) -> Option<[u8; 32]> {
   session.export_keying_material([0; 32], CONNECTION_LABEL, None).ok()
 }
 
-/// Lets in anyone who says hello. An agent only sends stats, so whoever can reach it may read them.
+/// Lets in anyone who says hello. Whoever can reach an agent may read its stats, and may order the update to a new
+/// release unless `Orders` refuses that. What needs an approval goes through `Visitor`, which checks it each time.
 async fn greet(
   stream: TcpStream,
   acceptor: &TlsAcceptor,
