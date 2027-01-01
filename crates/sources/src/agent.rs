@@ -104,7 +104,7 @@ pub async fn run(
       version,
     } => (
       interval_ms,
-      clock_gap(mako_model::now() - now),
+      clock_gap(mako_model::now().saturating_sub(now)),
       looks,
       approval,
       orders,
@@ -118,7 +118,7 @@ pub async fn run(
     // No reading is newer than this, so the agent has none to send.
     Some(i64::MAX)
   } else {
-    reporter.latest().map(|latest| latest - behind)
+    reporter.latest().map(|latest| latest.saturating_sub(behind))
   };
   // An older agent does not say its shortest time, and knows no `Pace`.
   let shortest = shortest.filter(|shortest| interval.is_none() && *shortest < SECOND);
@@ -200,7 +200,7 @@ pub async fn run(
             readings
               .into_iter()
               .map(|reading| {
-                let at = reading.at() + behind;
+                let at = reading.at().saturating_add(behind);
                 reading.with_at(at)
               })
               .collect(),
@@ -213,7 +213,7 @@ pub async fn run(
         is_last,
       } => {
         let entries = entries.into_iter().map(|entry| {
-          let (from, to) = (entry.from() + behind, entry.to() + behind);
+          let (from, to) = (entry.from().saturating_add(behind), entry.to().saturating_add(behind));
           entry.with_from(from).with_to(to)
         });
         reporter
@@ -228,7 +228,7 @@ pub async fn run(
         look,
         newest,
       } => {
-        let at = look.at() + behind;
+        let at = look.at().saturating_add(behind);
         reporter.send(Event::Look(Ok(Box::new(look.with_at(at))))).await;
         reporter.send(Event::Newest(newest)).await;
       }
@@ -239,7 +239,7 @@ pub async fn run(
         at,
         newest,
       } => {
-        reporter.send(Event::Looked(at + behind)).await;
+        reporter.send(Event::Looked(at.saturating_add(behind))).await;
         reporter.send(Event::Newest(newest)).await;
       }
       Response::Snapshot {
@@ -248,7 +248,7 @@ pub async fn run(
         let is_extra = interval.is_some_and(|interval| is_too_soon(last, snapshot.at(), interval));
         if !is_extra {
           last = Some(snapshot.at());
-          let at = snapshot.at() + behind;
+          let at = snapshot.at().saturating_add(behind);
           reporter
             .send(Event::Snapshot(Box::new(
               snapshot.with_at(at).with_latency(ping.latency(now)),
@@ -280,13 +280,17 @@ pub async fn run(
 
 /// Network delay looks like a small clock difference, so this counts only a gap of two seconds or more.
 fn clock_gap(milliseconds: i64) -> i64 {
-  if milliseconds.abs() < 2000 { 0 } else { milliseconds }
+  if milliseconds.unsigned_abs() < 2000 {
+    0
+  } else {
+    milliseconds
+  }
 }
 
 /// Whether an agent sent this snapshot before the interval was over, by its own clock. Half a second is for the time
 /// that two readings of the host can differ by.
 fn is_too_soon(last: Option<i64>, at: i64, interval: Duration) -> bool {
-  last.is_some_and(|last| at.abs_diff(last) + 500 < interval.as_millis() as u64)
+  last.is_some_and(|last| at.abs_diff(last).saturating_add(500) < interval.as_millis() as u64)
 }
 
 async fn receive(socket: &mut Socket, patience: Duration) -> Result<Response, Error> {
@@ -902,8 +906,25 @@ mod tests {
     #[test]
     fn it_ignores_network_delay() {
       assert_eq!([12, -1999, 2000, -60_000].map(clock_gap), [0, 0, 2000, -60_000]);
+      assert_eq!([i64::MIN, i64::MAX].map(clock_gap), [i64::MIN, i64::MAX]);
     }
   }
+
+  mod is_too_soon {
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+
+    #[test]
+    fn it_takes_times_that_are_far_apart() {
+      let second = |last, at| is_too_soon(Some(last), at, SECOND);
+      assert_eq!(
+        [second(0, 499), second(0, 500), second(i64::MIN, i64::MAX)],
+        [true, false, false]
+      );
+    }
+  }
+
   mod run {
     use pretty_assertions::assert_eq;
     use tokio::sync::{oneshot, watch};
@@ -1471,6 +1492,31 @@ mod tests {
       let token = Token::new([7; 32], b"another certificate");
       let (_, event) = connect_once(Certificate::self_signed(), "", Some(token.to_string()), None).await;
       assert!(matches!(event, Some(Event::Connected(_))), "{event:?}");
+    }
+
+    #[tokio::test]
+    async fn it_takes_times_that_no_clock_has() {
+      for (clock, at) in [(i64::MIN / 2, i64::MAX), (i64::MAX / 2, i64::MIN)] {
+        let mut lab = Lab::start_with_clock(None, None, clock).await;
+        while !matches!(lab.event().await, Event::Snapshot(_)) {}
+        lab.agent.whisper(&Response::History {
+          readings: vec![Reading::default().with_at(at)],
+        });
+        lab.agent.whisper(&Response::Looked {
+          at,
+          newest: None,
+        });
+        let (mut history, mut looked) = (None, None);
+        while looked.is_none() {
+          match lab.event().await {
+            Event::History(readings) => history = Some(readings[0].at()),
+            Event::Looked(time) => looked = Some(time),
+            Event::Snapshot(_) | Event::Newest(_) => {}
+            other => panic!("{other:?}"),
+          }
+        }
+        assert_eq!((history, looked), (Some(at), Some(at)));
+      }
     }
   }
 }

@@ -92,7 +92,10 @@ fn merge(graphs: Vec<Graph>, total: f64) -> Vec<Reading> {
       let Some(at) = value(Some(time)).filter(|_| first.or(second).is_some()) else {
         continue;
       };
-      let at = at as i64 / 10 * 10_000;
+      // A time that no date has says nothing.
+      let Some(at) = (at as i64 / 10).checked_mul(10_000) else {
+        continue;
+      };
       let point = points.entry(at).or_default();
       let reading = point.reading.with_at(at);
       let add = |sum: Option<f64>, kilobits: Option<f64>| match kilobits {
@@ -209,6 +212,18 @@ mod tests {
     use pretty_assertions::assert_eq;
 
     use super::*;
+
+    #[test]
+    fn it_leaves_out_a_time_that_no_date_has() {
+      let row = |at| vec![Some(at), Some(1.0)];
+      let graph = Graph {
+        data: vec![row(1e300), row(-1e300), row(f64::INFINITY), row(20.0)],
+        legend: ["time", "cpu"].map(Into::into).into(),
+        name: "cpu".into(),
+      };
+      let times: Vec<_> = merge(vec![graph], 0.0).iter().map(Reading::at).collect();
+      assert_eq!(times, [20_000]);
+    }
 
     #[test]
     fn it_reads_each_direction_of_the_network_by_itself() {
