@@ -2,7 +2,7 @@ use std::{
   io::ErrorKind,
   path::{Path, PathBuf},
   sync::{Mutex, MutexGuard},
-  time::Duration,
+  time::{Duration, Instant},
 };
 
 use getset::{CopyGetters, Getters, WithSetters};
@@ -15,6 +15,8 @@ use serde::{Deserialize, Serialize};
 const AVERAGES: &str =
   "avg(cpu), avg(disk), avg(download), avg(gpu), avg(latency), avg(load), avg(memory), avg(upload)";
 const DETAIL_MS: i64 = 48 * 60 * 60 * 1000;
+/// How long a file that nobody can look at may stay so before that is an error.
+const PATIENCE: Duration = Duration::from_secs(2);
 /// A host can replace our other values, but only this reader knows its latency.
 const REPLACE: &str = "ON CONFLICT(host, at) DO UPDATE SET
   cpu = excluded.cpu, disk = excluded.disk, download = excluded.download, gpu = excluded.gpu,
@@ -457,7 +459,7 @@ fn each_file(path: &Path, check: fn(&Path) -> Result<(), Error>) -> Result<(), E
   for ending in ["-wal", "-shm"] {
     let mut file = path.as_os_str().to_owned();
     file.push(ending);
-    match check(Path::new(&file)) {
+    match settled(|| check(Path::new(&file))) {
       Err(Error::Io(error)) if error.kind() == ErrorKind::NotFound => {}
       result => result?,
     }
@@ -553,6 +555,20 @@ fn roll_back(connection: &Connection) -> rusqlite::Result<()> {
     return Ok(());
   }
   connection.execute_batch("ROLLBACK")
+}
+
+/// Gives the result of a check of a file that SQLite removes when a connection closes. On Windows nobody can look at
+/// such a file from then until the last program lets go of it, so this waits for that. A file that stays so is an error.
+fn settled(check: impl Fn() -> Result<(), Error>) -> Result<(), Error> {
+  let end = Instant::now() + PATIENCE;
+  loop {
+    match check() {
+      Err(Error::Io(error)) if cfg!(windows) && error.kind() == ErrorKind::PermissionDenied && Instant::now() < end => {
+        std::thread::sleep(Duration::from_millis(10));
+      }
+      result => return result,
+    }
+  }
 }
 
 fn trust(connection: &Connection, host: &str, certificate: &str) -> Result<(), Error> {
@@ -815,6 +831,75 @@ mod tests {
         assert_eq!(store.latest("pi").unwrap(), Some(1));
         assert_eq!(store.latest("berry").unwrap(), Some(9));
       }
+    }
+  }
+
+  #[cfg(windows)]
+  mod settled {
+    use std::{
+      cell::{Cell, RefCell},
+      fs::{File, OpenOptions},
+      os::windows::fs::OpenOptionsExt,
+    };
+
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+
+    /// Makes a file and removes it while this still has it open, as another program can have.
+    fn removed(path: &Path) -> File {
+      const DELETE: u32 = 0x1_0000;
+      const DELETE_ON_CLOSE: u32 = 0x400_0000;
+
+      let held = File::create(path).unwrap();
+      let mut options = OpenOptions::new();
+      drop(
+        options
+          .access_mode(DELETE)
+          .custom_flags(DELETE_ON_CLOSE)
+          .open(path)
+          .unwrap(),
+      );
+      held
+    }
+
+    #[test]
+    fn it_refuses_a_file_that_nobody_can_look_at_for_long() {
+      let folder = tempfile::tempdir().unwrap();
+      let path = folder.path().join("history.db");
+      let open: fn(&Path) -> Result<(), Error> = |path| Store::open(path).map(drop);
+      let ask: fn(&Path) -> Result<(), Error> = |path| Store::has_import(path, "one").map(drop);
+      for (file, look) in [("history.db-wal", open), ("history.db-shm", ask)] {
+        open(&path).unwrap();
+        let held = removed(&folder.path().join(file));
+        let result = look(&path);
+        assert!(
+          matches!(&result, Err(Error::Io(error)) if error.kind() == ErrorKind::PermissionDenied),
+          "{file}: {result:?}"
+        );
+        drop(held);
+        look(&path).unwrap();
+      }
+    }
+
+    #[test]
+    fn it_waits_until_a_removed_file_is_gone() {
+      let folder = tempfile::tempdir().unwrap();
+      let path = folder.path().join("history.db-wal");
+      let held = RefCell::new(Some(removed(&path)));
+      let looks = Cell::new(0);
+      let result = settled(|| {
+        looks.set(looks.get() + 1);
+        let result = check_private(&path);
+        // The other program lets go after the first look.
+        held.take();
+        result
+      });
+      assert!(
+        matches!(&result, Err(Error::Io(error)) if error.kind() == ErrorKind::NotFound),
+        "{result:?}"
+      );
+      assert_eq!(looks.get(), 2);
     }
   }
 
