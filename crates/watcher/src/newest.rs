@@ -110,12 +110,7 @@ mod tests {
       let releases = Releases::start();
       releases.offer("99.9.9", b"program", Fault::Silence);
       let lab = Lab::start(&releases, &releases.key());
-      let asked = async {
-        while releases.checks() == 0 {
-          tokio::time::sleep(Duration::from_millis(1)).await;
-        }
-      };
-      timeout(PATIENCE, asked).await.unwrap();
+      tokio::task::spawn_blocking(releases.until_checks(1)).await.unwrap();
       assert_eq!(*lab.newest.borrow(), None);
       lab.task.abort();
       assert!(timeout(PATIENCE, lab.task).await.unwrap().unwrap_err().is_cancelled());
@@ -145,14 +140,14 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     use pretty_assertions::assert_eq;
-    use tokio::time::{sleep, timeout};
+    use tokio::time::{advance, timeout};
 
     use super::*;
 
     /// Follows made-up looks, with a clock that goes on by itself when nothing else does.
     struct Lab {
       /// When it looked, in hours since the start.
-      asked: Arc<Mutex<Vec<u64>>>,
+      asked: watch::Receiver<Vec<u64>>,
       /// What a look finds.
       found: Arc<Mutex<Option<&'static str>>>,
       is_needed: watch::Sender<bool>,
@@ -161,12 +156,12 @@ mod tests {
 
     impl Lab {
       fn start(found: Option<&'static str>, is_needed: bool) -> Self {
-        let (asked, found) = (Arc::<Mutex<Vec<u64>>>::default(), Arc::new(Mutex::new(found)));
+        let ((seen, asked), found) = (watch::channel(Vec::new()), Arc::new(Mutex::new(found)));
         let (tell, newest) = watch::channel(None);
         let (is_needed, needed) = watch::channel(is_needed);
-        let (seen, answer, started) = (asked.clone(), found.clone(), Instant::now());
+        let (answer, started) = (found.clone(), Instant::now());
         let look = move || {
-          seen.lock().unwrap().push(started.elapsed().as_secs() / 3600);
+          seen.send_modify(|seen| seen.push(started.elapsed().as_secs() / 3600));
           std::future::ready(answer.lock().unwrap().map(str::to_owned))
         };
         tokio::spawn(follow_with(look, needed, tell));
@@ -179,7 +174,7 @@ mod tests {
       }
 
       fn asked(&self) -> Vec<u64> {
-        self.asked.lock().unwrap().clone()
+        self.asked.borrow().clone()
       }
 
       fn find(&self, version: Option<&'static str>) {
@@ -191,38 +186,51 @@ mod tests {
         timeout(DAY * 2, self.newest.changed()).await.unwrap().unwrap();
         self.newest.borrow_and_update().clone()
       }
+
+      /// Waits until it looked so often.
+      async fn looked(&mut self, count: usize) {
+        let asked = self.asked.wait_for(|asked| asked.len() == count);
+        timeout(DAY * 2, asked).await.unwrap().unwrap();
+      }
+    }
+
+    /// Lets time pass. What is due has its turn in the next hour at the latest.
+    async fn pass(time: Duration) {
+      for _ in 0..time.as_secs() / 3600 {
+        advance(HOUR).await;
+      }
     }
 
     #[tokio::test(start_paused = true)]
     async fn it_asks_nothing_while_nobody_needs_it() {
       let mut lab = Lab::start(Some("1"), false);
-      sleep(3 * DAY).await;
+      pass(3 * DAY).await;
       assert_eq!(lab.asked().len(), 0);
       lab.is_needed.send_replace(true);
       assert_eq!(lab.learned().await.as_deref(), Some("1"));
       lab.is_needed.send_replace(false);
-      sleep(3 * DAY).await;
+      pass(3 * DAY).await;
       assert_eq!(lab.asked(), [72]);
       lab.find(Some("2"));
       lab.is_needed.send_replace(true);
       assert_eq!(lab.learned().await.as_deref(), Some("2"));
       // It looked a moment ago, so it does not look again.
       lab.is_needed.send_replace(false);
-      sleep(HOUR).await;
+      pass(HOUR * 2).await;
       lab.is_needed.send_replace(true);
-      sleep(HOUR).await;
+      pass(HOUR * 2).await;
       assert_eq!(lab.asked(), [72, 144]);
     }
 
     #[tokio::test(start_paused = true)]
     async fn it_keeps_what_it_knew_and_tries_again_after_an_hour() {
       let mut lab = Lab::start(None, true);
-      sleep(HOUR / 2).await;
+      lab.looked(1).await;
       assert_eq!((lab.asked(), lab.newest.borrow().clone()), (vec![0], None));
       lab.find(Some("1"));
       assert_eq!(lab.learned().await.as_deref(), Some("1"));
       lab.find(None);
-      sleep(DAY + HOUR / 2).await;
+      lab.looked(3).await;
       assert_eq!(lab.asked(), [0, 1, 25]);
       assert_eq!(lab.newest.borrow().as_deref(), Some("1"));
       lab.find(Some("2"));

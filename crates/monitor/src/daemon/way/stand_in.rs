@@ -4,7 +4,7 @@ use std::{
   collections::VecDeque,
   path::Path,
   sync::{
-    Arc, Mutex, MutexGuard, PoisonError,
+    Arc, Mutex,
     atomic::{AtomicBool, Ordering},
   },
 };
@@ -15,6 +15,7 @@ use serde_json::Value;
 use tokio::{net::TcpListener, sync::watch};
 
 use super::{Answer, FILE, Greeting, Line, PATIENCE, Place, QUESTION_LIMIT, Question, Randoms, Step};
+use crate::changes::{Guard, lock};
 
 /// What the stand-in does with each question but `Follow`.
 #[derive(Clone, Debug)]
@@ -96,8 +97,8 @@ impl StandIn {
     self.leaves.send_modify(|leaves| *leaves += 1);
   }
 
-  pub fn script(&self) -> MutexGuard<'_, Script> {
-    self.script.lock().unwrap_or_else(PoisonError::into_inner)
+  pub fn script(&self) -> Guard<'_, Script> {
+    lock(&self.script)
   }
 
   /// Sends this report to each Mako that follows, now and when it comes later.
@@ -133,7 +134,7 @@ async fn answer(
   let question = tokio::time::timeout(PATIENCE, line.hear_signed(Step::Question, &randoms, QUESTION_LIMIT)).await??;
   let is_follow = matches!(serde_json::from_str(&question), Ok(Question::Follow));
   let reaction = {
-    let mut script = script.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut script = lock(script);
     script.heard.push(question.clone());
     let next = (!is_follow).then(|| script.answers.pop_front()).flatten();
     next.map_or_else(|| script.reaction.clone(), Reaction::Say)

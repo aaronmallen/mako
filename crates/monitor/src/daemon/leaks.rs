@@ -9,7 +9,7 @@ use std::{
   path::{Path, PathBuf},
   sync::{Arc, Mutex, Once},
   thread::JoinHandle,
-  time::{Duration, Instant},
+  time::Duration,
 };
 
 use mako_config::{File, Host, Keyring, Settings, SourceType};
@@ -38,7 +38,11 @@ use super::{
   run_with,
   way::{Answer, Question, Talk, meet},
 };
-use crate::monitor::tests::monitor::StandIn as TestKeyring;
+use crate::{
+  changes::{lock, until},
+  monitor::tests::monitor::StandIn as TestKeyring,
+  watcher::tests::until_there,
+};
 
 /// The fields of each answer on the way.
 const ANSWERS: &str = include_str!("../../tests-data/answers");
@@ -234,7 +238,7 @@ impl Daemon {
     );
     let (keyring, caller): (Arc<dyn Keyring>, _) = (keyring.clone(), Caller::new().with_stand_ins(stand_ins));
     let thread = std::thread::spawn(move || run_with(file, &place, keyring, &history, caller).unwrap());
-    until("the way of the watcher", || way.exists()).await;
+    until_there(folder).await;
     Self {
       folder: folder.to_owned(),
       thread: Some(thread),
@@ -429,14 +433,14 @@ impl Mako {
           continue;
         };
         let said = Arc::new(Mutex::new(Vec::new()));
-        all.lock().unwrap().push(said.clone());
+        lock(&all).push(said.clone());
         let (mut from_mako, mut to_mako) = mako.into_split();
         let (mut from_watcher, mut to_watcher) = watcher.into_split();
         tokio::spawn(async move { tokio::io::copy(&mut from_mako, &mut to_watcher).await });
         let pass = tokio::spawn(async move {
           let mut buffer = [0; 8192];
           while let Ok(count @ 1..) = from_watcher.read(&mut buffer).await {
-            said.lock().unwrap().extend_from_slice(&buffer[..count]);
+            lock(&said).extend_from_slice(&buffer[..count]);
             if to_mako.write_all(&buffer[..count]).await.is_err() {
               break;
             }
@@ -455,9 +459,9 @@ impl Mako {
 
   /// Each whole line that the watcher said, after the greeting. More of the last one can be on its way.
   fn answers(&self) -> Vec<Vec<u8>> {
-    let heard = self.heard.lock().unwrap();
+    let heard = lock(&self.heard);
     let lines = heard.iter().flat_map(|said| {
-      let (lines, _) = split(&said.lock().unwrap());
+      let (lines, _) = split(&lock(said));
       lines.into_iter().skip(1)
     });
     lines.collect()
@@ -491,9 +495,9 @@ impl Mako {
 
   /// Each greeting that the watcher said.
   fn greetings(&self) -> Vec<Vec<u8>> {
-    let heard = self.heard.lock().unwrap();
+    let heard = lock(&self.heard);
     let firsts = heard.iter().filter_map(|said| {
-      let said = said.lock().unwrap();
+      let said = lock(said);
       said.split(|byte| *byte == b'\n').next().map(<[u8]>::to_vec)
     });
     firsts.collect()
@@ -522,8 +526,8 @@ impl Mako {
     for passing in passing {
       tokio::time::timeout(PATIENCE, passing).await.unwrap().unwrap();
     }
-    let heard = self.heard.lock().unwrap();
-    let rests = heard.iter().map(|said| split(&said.lock().unwrap()).1);
+    let heard = lock(&self.heard);
+    let rests = heard.iter().map(|said| split(&lock(said)).1);
     rests
       .filter(|rest| !rest.is_empty())
       .map(|rest| String::from_utf8_lossy(&rest).into_owned())
@@ -546,14 +550,15 @@ impl Mako {
   /// Waits until no message waits for a destination.
   async fn until_all_went_out(&self) {
     let gone = async {
+      let (mut answer, mut talk) = self.talk().await.ask(&Question::Follow).await.unwrap();
       while let Answer::Report {
         report: WatcherReport::Watching(watching),
-      } = self.ask(&Question::Follow).await
+      } = answer
       {
         if watching.destinations.iter().all(|health| health.waiting == 0) {
           return;
         }
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        answer = talk.next().await.unwrap();
       }
       panic!("the watcher does not watch");
     };
@@ -981,11 +986,14 @@ async fn stranger(folder: &Path) -> Vec<u8> {
   greeting
 }
 
-async fn until(what: &str, is_done: impl Fn() -> bool) {
-  let deadline = Instant::now() + PATIENCE;
-  while !is_done() {
-    assert!(Instant::now() < deadline, "nothing came of {what}");
-    tokio::time::sleep(Duration::from_millis(50)).await;
+/// Waits until the site was told that the alerts of these kinds have this state.
+fn until_told(site: &Site, state: &str, is_done: impl Fn(&BTreeSet<String>) -> bool) {
+  loop {
+    let count = site.requests().len();
+    if is_done(&kinds(site, state)) {
+      return;
+    }
+    tokio::task::block_in_place(|| site.wait_for(count + 1));
   }
 }
 
@@ -1118,7 +1126,7 @@ mod run_with {
     ]
     .map(str::to_owned)
     .into();
-    until("each kind of alert", || kinds(&sites.webhook, "started") == started).await;
+    until_told(&sites.webhook, "started", |kinds| *kinds == started);
     let everything = [hosts.addresses(), sites.addresses()].concat();
     check_file(&std::fs::read_to_string(&file).unwrap(), &everything);
 
@@ -1151,21 +1159,16 @@ mod run_with {
       .change(json!({ "edit": { "destination": { "remove": remove } } }))
       .await;
     assert!(matches!(removed, Some(ChangeResult::Saved(_))), "{removed:?}");
-    until("the end of an update", || {
-      kinds(&sites.webhook, "ended").contains("app_update")
-    })
-    .await;
-    until("a host that is back", || {
-      kinds(&sites.webhook, "ended").contains("host_down")
-    })
-    .await;
+    until_told(&sites.webhook, "ended", |kinds| {
+      kinds.contains("app_update") && kinds.contains("host_down")
+    });
     for rule in [21, 22, 24, 26, 27] {
       // It changed when the destination went.
       let remove = json!({ "id": id(rule), "version": 2 });
       let removed = mako.change(json!({ "edit": { "rule": { "remove": remove } } })).await;
       assert!(matches!(removed, Some(ChangeResult::Saved(_))), "{removed:?}");
     }
-    until("each end", || kinds(&sites.webhook, "ended") == started).await;
+    until_told(&sites.webhook, "ended", |kinds| *kinds == started);
     // The others may be a message behind.
     mako.until_all_went_out().await;
     check_file(&std::fs::read_to_string(&file).unwrap(), &everything);
@@ -1178,7 +1181,10 @@ mod run_with {
     let daemon = Daemon::start(&folder, &settings, &keyring, &stand_ins).await;
     mako.follow().await;
     let damaged = json!({ "type": "report", "report": { "cannot_read": "damaged" } });
-    until("a damaged report", || mako.reports().contains(&damaged)).await;
+    let is_told = until(|| mako.reports().contains(&damaged));
+    tokio::time::timeout(PATIENCE, is_told)
+      .await
+      .expect("no damaged report");
     daemon.stop().await;
 
     let log = LOG.lock().unwrap().clone();

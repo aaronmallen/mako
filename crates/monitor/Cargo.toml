@@ -9,7 +9,7 @@ version.workspace = true
 
 [features]
 # A watcher and a wait for changes, for the tests of other crates.
-stand-in = []
+stand-in = ["mako-sources/stand-in"]
 
 [dependencies]
 dir_spec.workspace = true
@@ -41,3 +41,4 @@ mako-watcher = { features = ["stand-in"], workspace = true }
 pretty_assertions.workspace = true
 rusqlite = { features = ["bundled"], workspace = true }
 tempfile.workspace = true
+tokio = { features = ["test-util"], workspace = true }

@@ -103,8 +103,8 @@ mod tests {
 
     use pretty_assertions::assert_eq;
     use tokio::{
-      task::{LocalSet, spawn_local},
-      time::{advance, sleep},
+      task::{LocalSet, spawn_local, yield_now},
+      time::advance,
     };
 
     use super::*;
@@ -128,14 +128,16 @@ mod tests {
         let (stepped, steps) = watch::channel(Instant::now());
         let (tell, pings) = watch::channel(Pings::default());
         let calls = Calls::default();
-        let (seen, start) = (calls.clone(), Instant::now());
+        let (seen, start, seconds) = (calls.clone(), Instant::now(), steps.clone());
         spawn_local(async move {
           let clock = || start.elapsed().as_millis() as i64;
           let call = async |address: Secret| {
             seen
               .borrow_mut()
               .push((start.elapsed().as_secs(), address.expose().to_owned()));
-            sleep(takes).await;
+            let end = Instant::now() + takes;
+            let is_over = |at: &Instant| takes.is_zero() || *at >= end;
+            seconds.clone().wait_for(is_over).await.unwrap();
             answer
           };
           follow_with(&mut addresses, steps, tell, clock, call).await;
@@ -152,12 +154,20 @@ mod tests {
       async fn run(&self, seconds: u32) {
         for _ in 0..seconds {
           self.stepped.send_replace(Instant::now());
-          sleep(SECOND).await;
+          pass(1).await;
         }
       }
 
       fn times(&self) -> Vec<u64> {
         self.calls.borrow().iter().map(|(at, _)| *at).collect()
+      }
+    }
+
+    /// Lets time pass. On this one thread, all that is due has its turn before the next second.
+    async fn pass(seconds: u32) {
+      for _ in 0..seconds {
+        yield_now().await;
+        advance(SECOND).await;
       }
     }
 
@@ -229,13 +239,13 @@ mod tests {
         let mut lab = Lab::start(Some("a"), Duration::ZERO, Ok(200));
         lab.run(50).await;
         // The last step was 11 seconds before this call, and 71 before the next.
-        sleep(SECOND * 200).await;
+        pass(200).await;
         assert_eq!(lab.times(), [0, 60]);
         lab.run(70).await;
         assert_eq!(lab.times(), [0, 60, 250, 310]);
         // It is gone for good.
         lab.stepped = watch::channel(Instant::now()).0;
-        sleep(MINUTE * 10).await;
+        pass(600).await;
         assert_eq!(lab.times(), [0, 60, 250, 310]);
       };
       LocalSet::new().run_until(test).await;

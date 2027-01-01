@@ -3,7 +3,7 @@
 use std::{
   collections::HashMap,
   sync::{
-    Arc, Mutex, MutexGuard,
+    Arc, Mutex,
     atomic::{AtomicBool, Ordering},
   },
   time::Duration,
@@ -34,6 +34,7 @@ use tokio_tungstenite::{
 };
 
 pub use super::client::NEWEST;
+use crate::changes::{Guard, lock};
 
 /// The two-factor code of `OWNER`.
 pub const CODE: &str = "marked-123456";
@@ -269,7 +270,7 @@ impl StandIn {
         let script = shared.clone();
         tokio::spawn(async move {
           let acceptor = {
-            let mut script = script.lock().unwrap();
+            let mut script = lock(&script);
             let acceptor = script.certificate.as_ref().map(acceptor);
             if let Some(next) = script.next_certificate.take() {
               script.certificate = Some(next);
@@ -322,8 +323,8 @@ impl StandIn {
     self.script().handlers.insert(method, Box::new(handler));
   }
 
-  pub fn script(&self) -> MutexGuard<'_, Script> {
-    self.script.lock().unwrap()
+  pub fn script(&self) -> Guard<'_, Script> {
+    lock(&self.script)
   }
 }
 
@@ -385,7 +386,7 @@ fn reply(method: &str) -> Answer {
 }
 
 async fn send_updates(socket: &mut WebSocketStream<impl AsyncRead + AsyncWrite + Unpin>, script: &Mutex<Script>) {
-  let updates = script.lock().unwrap().updates.clone();
+  let updates = lock(script).updates.clone();
   for (collection, fields) in updates {
     let update = if fields.is_null() {
       json!({"method":"notify_unsubscribed","params":{"collection":collection,"error":null}})
@@ -397,11 +398,11 @@ async fn send_updates(socket: &mut WebSocketStream<impl AsyncRead + AsyncWrite +
 }
 
 async fn talk(stream: impl AsyncRead + AsyncWrite + Unpin, script: &Mutex<Script>) {
-  let hang_up = script.lock().unwrap().hang_up.clone();
+  let hang_up = lock(script).hang_up.clone();
   let is_newest = AtomicBool::new(false);
   let choose = |request: &Request, response: Response| -> Result<Response, ErrorResponse> {
     let path = request.uri().path().to_owned();
-    let mut script = script.lock().unwrap();
+    let mut script = lock(script);
     let status = path
       .strip_prefix("/api/")
       .and_then(|version| script.versions.get(version).copied())
@@ -436,7 +437,7 @@ async fn talk(stream: impl AsyncRead + AsyncWrite + Unpin, script: &Mutex<Script
     };
     if let Some(Ok(Message::Ping(payload))) = message {
       let action = {
-        let mut script = script.lock().unwrap();
+        let mut script = lock(script);
         script.pings += 1;
         script.on_ping
       };
@@ -467,7 +468,7 @@ async fn talk(stream: impl AsyncRead + AsyncWrite + Unpin, script: &Mutex<Script
     let request: Value = serde_json::from_str(&text).unwrap();
     let method = request["method"].as_str().unwrap();
     let answer = {
-      let mut script = script.lock().unwrap();
+      let mut script = lock(script);
       script.received.push((method.to_owned(), request["params"].clone()));
       let (asks_for_code, nonces, key) = (script.asks_for_code, script.nonces, script.key.clone());
       let handler = script.handlers.get_mut(method);

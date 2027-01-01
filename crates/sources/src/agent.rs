@@ -296,7 +296,7 @@ async fn send(socket: &mut Socket, request: &Request) -> Result<(), Error> {
 /// An agent for tests, which says what a test tells it to.
 #[cfg(any(test, feature = "stand-in"))]
 pub mod stand_in {
-  use std::sync::{Arc, Mutex, MutexGuard};
+  use std::sync::{Arc, Mutex};
 
   use mako_model::{
     ApprovalId, Asking, Bytes, Code, Ending, Entry, GaveUp, Look, Offer, Outcome, Protected, PublicKey, Purpose,
@@ -305,7 +305,10 @@ pub mod stand_in {
   use tokio::{net::TcpListener, sync::broadcast, task::JoinHandle};
 
   use super::*;
-  use crate::truenas::stand_in::{Certificate, acceptor_with};
+  use crate::{
+    changes::{Guard, lock},
+    truenas::stand_in::{Certificate, acceptor_with},
+  };
 
   /// What it does when a Mako asks for approval.
   #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -326,7 +329,7 @@ pub mod stand_in {
 
   impl Drop for Listed<'_> {
     fn drop(&mut self) {
-      let mut script = self.script.lock().unwrap();
+      let mut script = lock(self.script);
       script.petitions.retain(|petition| petition.id != self.id);
     }
   }
@@ -468,7 +471,7 @@ pub mod stand_in {
       let task = tokio::spawn(async move {
         while let Ok((stream, _)) = listener.accept().await {
           let (acceptor, certificate) = {
-            let script = shared.lock().unwrap();
+            let script = lock(&shared);
             if script.is_away {
               continue;
             }
@@ -588,8 +591,8 @@ pub mod stand_in {
       let _ = self.tell.send(Tell::Update(update));
     }
 
-    pub fn script(&self) -> MutexGuard<'_, Script> {
-      self.script.lock().unwrap()
+    pub fn script(&self) -> Guard<'_, Script> {
+      lock(&self.script)
     }
 
     /// Takes every approval back, and tells the Makos that are connected.
@@ -645,7 +648,7 @@ pub mod stand_in {
       }
     };
     let text = message.to_text().ok()?;
-    script.lock().unwrap().heard.push(text.to_owned());
+    lock(script).heard.push(text.to_owned());
     serde_json::from_str(text).ok()
   }
 
@@ -693,7 +696,7 @@ pub mod stand_in {
       return None;
     };
     let greeting = {
-      let script = script.lock().unwrap();
+      let script = lock(script);
       if script
         .secret
         .as_ref()
@@ -730,13 +733,13 @@ pub mod stand_in {
           },
           Tell::HangUp => return None,
           Tell::Look => {
-            let news = script.lock().unwrap().news().filter(|_| has_docs);
+            let news = lock(script).news().filter(|_| has_docs);
             if let Some(news) = news {
               answer(&mut socket, &news).await?;
             }
           }
           Tell::Standing => {
-            let new = key.as_ref().map(|key| script.lock().unwrap().standing(key));
+            let new = key.as_ref().map(|key| lock(script).standing(key));
             if let Some(new) = new.filter(|_| new != standing) {
               standing = Some(new);
               answer(&mut socket, &Response::Approval(new)).await?;
@@ -748,13 +751,13 @@ pub mod stand_in {
         },
         _ = ping.tick(), if listed.is_some() => socket.send(Message::Ping(Default::default())).await.ok()?,
         request = hear(&mut socket, script) => match request? {
-          Request::Ask { commitment } => if script.lock().unwrap().asked == Asked::Follow {
+          Request::Ask { commitment } => if lock(script).asked == Asked::Follow {
             let (id, random) = (ApprovalId::random().unwrap(), Bytes::random().unwrap());
             fixed = Some((commitment, id, random));
             answer(&mut socket, &Response::Asking(Asking::Answered { id, random })).await?;
           },
           Request::Changes { after } => {
-            let (entries, failure) = script.lock().unwrap().changes(after);
+            let (entries, failure) = lock(script).changes(after);
             // One at a time, as a long log comes in parts.
             for entry in entries {
               answer(&mut socket, &Response::Changes { entries: vec![entry], failure: None, is_last: false }).await?;
@@ -766,7 +769,7 @@ pub mod stand_in {
             let is_proven = connection.is_some_and(|bytes| key.is_proven(Purpose::Ask, &bytes, &proof));
             assert!(is_proven && introduction.commitment() == commitment);
             {
-              let mut script = script.lock().unwrap();
+              let mut script = lock(script);
               let code = introduction.code(certificate, &random);
               script.petitions.push(Petition { code, id, key });
             }
@@ -774,11 +777,11 @@ pub mod stand_in {
             answer(&mut socket, &Response::Asking(Asking::Waits { seconds: 600 })).await?;
           },
           // An older agent has no such request.
-          Request::Pace { interval_ms } if is_streaming && script.lock().unwrap().shortest_ms.is_some() => {
-            timer = script.lock().unwrap().keep_to(Some(interval_ms));
+          Request::Pace { interval_ms } if is_streaming && lock(script).shortest_ms.is_some() => {
+            timer = lock(script).keep_to(Some(interval_ms));
           }
           Request::Protected { request, ticket } => {
-            let outcome = react(&mut script.lock().unwrap(), key.as_ref(), &request);
+            let outcome = react(&mut lock(script), key.as_ref(), &request);
             if let Some(outcome) = outcome {
               answer(&mut socket, &Response::Outcome { outcome, ticket }).await?;
             }
@@ -788,7 +791,7 @@ pub mod stand_in {
             let is_proven = connection.is_some_and(|bytes| shown.is_proven(Purpose::Connect, &bytes, &proof));
             let new = if is_proven {
               key = Some(shown);
-              script.lock().unwrap().standing(&shown)
+              lock(script).standing(&shown)
             } else {
               Standing::WrongProof
             };
@@ -798,7 +801,7 @@ pub mod stand_in {
           Request::Stream { docs, interval_ms, since, updates } => {
             (has_docs, is_streaming) = (docs, true);
             let update = {
-              let mut script = script.lock().unwrap();
+              let mut script = lock(script);
               script.histories.push(since);
               timer = script.keep_to(interval_ms);
               hears_updates = updates && script.answer.is_some();
@@ -807,17 +810,17 @@ pub mod stand_in {
             if hears_updates {
               answer(&mut socket, &Response::Update(update)).await?;
             }
-            let news = script.lock().unwrap().news().filter(|_| has_docs);
+            let news = lock(script).news().filter(|_| has_docs);
             if let Some(news) = news {
               answer(&mut socket, &news).await?;
             }
           }
-          Request::Update => script.lock().unwrap().orders += 1,
+          Request::Update => lock(script).orders += 1,
           _ => return None,
         },
         _ = timer.tick(), if is_streaming => {
           let snapshot = {
-            let script = script.lock().unwrap();
+            let script = lock(script);
             Box::new(script.snapshot.clone().with_at(mako_model::now() + script.clock))
           };
           answer(&mut socket, &Response::Snapshot { snapshot }).await?;

@@ -285,11 +285,14 @@ mod tests {
   use mako_sources::agent_stand_in::{Reaction, StandIn as Agent};
 
   use super::*;
-  use crate::monitor::tests::monitor::{
-    approval::{Lab, host},
-    block_settings,
-    key_owner::wait,
-    open_with,
+  use crate::{
+    changes::until,
+    monitor::tests::monitor::{
+      approval::{Lab, host},
+      block_settings,
+      key_owner::wait,
+      open_with,
+    },
   };
 
   impl Lab {
@@ -332,9 +335,7 @@ mod tests {
         let start = Instant::now();
         let patience = Duration::from_secs(3600);
         let quiet = async {
-          while !is_asked(&agent) {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-          }
+          until(|| is_asked(&agent)).await;
           // From here on nothing moves but the clock.
           tokio::time::pause();
         };

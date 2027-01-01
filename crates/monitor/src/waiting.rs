@@ -169,13 +169,8 @@ pub(crate) mod tests {
       running
     });
     monitor.follow_watcher(path, Box::new(|| Ok(())));
-    for _ in 0..500 {
-      if monitor.waiting().unwrap().current {
-        return running;
-      }
-      std::thread::sleep(std::time::Duration::from_millis(10));
-    }
-    panic!("the watcher never came");
+    monitor.wait_until("the watcher", || monitor.waiting().unwrap().current);
+    running
   }
 
   /// Two rules that name a destination which waits for its secret, and a watcher that has them.
@@ -337,9 +332,8 @@ pub(crate) mod tests {
         };
         let followed = std::mem::replace(&mut monitor.watcher, Arc::new(Mutex::new(old)));
         let hear = async {
-          while !rules(&lock(&followed))[0].value().destinations().is_empty() {
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-          }
+          let is_heard = || rules(&lock(&followed))[0].value().destinations().is_empty();
+          crate::changes::until(is_heard).await;
           let news = lock(&followed).clone();
           *lock(&monitor.watcher) = news;
         };

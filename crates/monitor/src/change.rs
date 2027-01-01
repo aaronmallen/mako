@@ -364,8 +364,6 @@ async fn why_not(watcher: &Mutex<Watcher>) -> WatcherState {
 
 #[cfg(test)]
 mod tests {
-  use std::sync::atomic::{AtomicUsize, Ordering};
-
   use mako_model::{
     Condition, Destination, Field, ItemEdit, Problem, Rule, RuleHosts, RuleMetric, Secret, Sensor, Service, Starter,
     TestResult,
@@ -378,14 +376,14 @@ mod tests {
   };
 
   use super::*;
-  use crate::{daemon::way::Way, watcher};
+  use crate::{changes::until, daemon::way::Way, watcher};
 
   /// Only a test that hangs waits this long.
   const LONG: Duration = Duration::from_secs(60);
 
   /// A watcher that Mako follows, and a second way to it that can lose what goes through.
   struct Lab {
-    connections: Arc<AtomicUsize>,
+    connections: Arc<Mutex<usize>>,
     folder: tempfile::TempDir,
     mode: Arc<Mutex<Mode>>,
     running: Running,
@@ -450,7 +448,7 @@ mod tests {
       tokio::spawn(async move {
         loop {
           let (mako, _) = listener.accept().await.unwrap();
-          connections.fetch_add(1, Ordering::SeqCst);
+          *lock(&connections) += 1;
           let watcher = TcpStream::connect(("127.0.0.1", u16::try_from(upstream).unwrap()))
             .await
             .unwrap();
@@ -464,12 +462,7 @@ mod tests {
     }
 
     async fn until(&self, is_so: impl Fn() -> bool) {
-      let until = async {
-        while !is_so() {
-          sleep(Duration::from_millis(10)).await;
-        }
-      };
-      timeout(LONG, until).await.unwrap();
+      timeout(LONG, until(is_so)).await.unwrap();
     }
   }
 
@@ -592,7 +585,7 @@ mod tests {
         next(&mut stopped).await,
         Some(ChangeNews::NotSent(WatcherState::Stopped))
       );
-      assert_eq!(lab.connections.load(Ordering::SeqCst), 0);
+      assert_eq!(*lock(&lab.connections), 0);
       lab.running.stop().await;
     }
 
@@ -730,7 +723,7 @@ mod tests {
       tokio::join!(save(Mode::Pass), save(Mode::LoseAnswer));
     }
 
-    #[tokio::test(flavor = "multi_thread")]
+    #[tokio::test]
     async fn it_stops_asking_once_nobody_waits() {
       let lab = Lab::start().await;
       lab.set(Mode::LoseQuestion);
@@ -740,10 +733,12 @@ mod tests {
       let runtime = tokio::runtime::Handle::current();
       let mut change = change(between, held.clone(), add("Hook"), LONG, &runtime);
       assert_eq!(next(&mut change).await, Some(ChangeNews::NoAnswer));
-      lab.until(|| lab.connections.load(Ordering::SeqCst) >= 3).await;
+      lab.until(|| *lock(&lab.connections) >= 3).await;
       assert_eq!(Arc::strong_count(&held), 2);
       drop(change);
-      lab.until(|| Arc::strong_count(&held) == 1).await;
+      // On one thread, the task that just woke has its turn before a new one.
+      tokio::spawn(async {}).await.unwrap();
+      assert_eq!(Arc::strong_count(&held), 1);
       lab.running.stop().await;
     }
   }

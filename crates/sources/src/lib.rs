@@ -28,6 +28,8 @@ pub use truenas::{
   sign_in::{Session, SignIn, SignInError, Step},
 };
 
+#[cfg(any(test, feature = "stand-in"))]
+pub mod changes;
 #[cfg(test)]
 mod clock;
 #[cfg(test)]

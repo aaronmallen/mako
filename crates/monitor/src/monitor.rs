@@ -2051,46 +2051,36 @@ pub mod tests {
 
         /// Waits until this much of the log of an agent is here, and returns its page.
         fn until_came(&self, host: &str, came: &Came, entries: usize) -> Page {
-          for _ in 0..1000 {
-            if let Some(log) = self.monitor.agent_log(host, None)
-              && (&log.came, log.entries) == (came, entries)
-            {
-              return log.page.unwrap();
-            }
-            std::thread::sleep(Duration::from_millis(10));
-          }
-          panic!("{:?}", self.monitor.agent_log(host, None));
+          let mut page = None;
+          self
+            .monitor
+            .wait_until(&format!("{host}: {came:?} with {entries}"), || {
+              let log = self.monitor.agent_log(host, None);
+              page = log
+                .filter(|log| (&log.came, log.entries) == (came, entries))
+                .map(|log| log.page);
+              page.is_some()
+            });
+          page.flatten().unwrap()
         }
 
         /// Waits until this holds for the docs of a host.
         fn wait(&self, host: &str, until: impl Fn(&HostDocs) -> bool) {
-          for _ in 0..1000 {
-            if self.monitor.docs().hosts.get(host).is_some_and(&until) {
-              return;
-            }
-            std::thread::sleep(Duration::from_millis(10));
-          }
-          panic!("{:?}, {:?}", self.monitor.docs(), self.names());
+          self.monitor.wait_until(&format!("the docs of {host}"), || {
+            self.monitor.docs().hosts.get(host).is_some_and(&until)
+          });
         }
 
         fn wait_for(&self, folder: &str, text: &str) {
-          for _ in 0..1000 {
-            if self.facts(folder).contains(text) {
-              return;
-            }
-            std::thread::sleep(Duration::from_millis(10));
-          }
-          panic!("{:?}, {:?}, {}", self.monitor.docs(), self.names(), self.facts(folder));
+          self
+            .monitor
+            .wait_until(&format!("{folder}: {text}"), || self.facts(folder).contains(text));
         }
 
         fn wait_for_log(&self, folder: &str, text: &str) {
-          for _ in 0..1000 {
-            if self.log(folder).contains(text) {
-              return;
-            }
-            std::thread::sleep(Duration::from_millis(10));
-          }
-          panic!("{:?}, {:?}, {}", self.monitor.docs(), self.names(), self.log(folder));
+          self
+            .monitor
+            .wait_until(&format!("{folder}: {text}"), || self.log(folder).contains(text));
         }
       }
 
@@ -2100,13 +2090,9 @@ pub mod tests {
 
       /// Waits for the next request that an agent gets.
       fn asked(requests: &mut mpsc::UnboundedReceiver<Option<String>>) -> Option<String> {
-        for _ in 0..1000 {
-          if let Ok(after) = requests.try_recv() {
-            return after;
-          }
-          std::thread::sleep(Duration::from_millis(10));
-        }
-        panic!("nobody asked");
+        let next = async { tokio::time::timeout(crate::changes::HANG, requests.recv()).await };
+        let next = Runtime::new().unwrap().block_on(next);
+        next.expect("nobody asked").expect("nobody can ask any more")
       }
 
       /// An entry in the log of an agent, which looks each hour.
@@ -2126,13 +2112,7 @@ pub mod tests {
 
       /// Moves a folder. Windows refuses that for as long as Mako has a file in it open.
       fn rename(from: &Path, to: &Path) {
-        for _ in 0..1000 {
-          if std::fs::rename(from, to).is_ok() {
-            return;
-          }
-          std::thread::sleep(Duration::from_millis(10));
-        }
-        std::fs::rename(from, to).unwrap();
+        super::key_owner::wait("the folder is in use", || std::fs::rename(from, to).is_ok());
       }
 
       fn ssh(name: &str, port: u16) -> Host {
@@ -2465,20 +2445,13 @@ pub mod tests {
         };
         let before = state();
         let monitor = open(&lab.folder);
-        for _ in 0..1000 {
-          if monitor.docs().hosts.contains_key("pi") {
-            break;
-          }
-          std::thread::sleep(Duration::from_millis(10));
-        }
+        monitor.wait_until("docs of pi", || monitor.docs().hosts.contains_key("pi"));
         assert_eq!(monitor.docs().hosts["pi"].folder, Some(lab.docs.path().join("pi")));
         // The agent of the host does not look any more.
         crate::looks::forget(&monitor.store, &ssh("pi", 1)).unwrap();
         monitor.keeper.take_look("pi");
         monitor.remove_host("pi").unwrap();
-        while monitor.docs().hosts.contains_key("pi") {
-          std::thread::sleep(Duration::from_millis(10));
-        }
+        monitor.wait_until("no docs of pi", || !monitor.docs().hosts.contains_key("pi"));
         assert_eq!(state(), before);
       }
 
@@ -2527,13 +2500,11 @@ pub mod tests {
         assert_eq!(lab.monitor.notes("berry"), Ok(theirs.clone()));
         let berry = LogOf::Host("berry".into());
         // Mako writes the new name into the log by itself, so the file can still change once.
-        let is_settled = (0..500).any(|_| {
-          std::thread::sleep(Duration::from_millis(10));
+        lab.monitor.wait_until("a log that stays", || {
           let (stamp, page) = lab.monitor.log(&berry, None).unwrap().unwrap();
           assert_eq!(page.items.len(), 1);
           lab.monitor.log(&berry, Some(stamp)) == Ok(None)
         });
-        assert!(is_settled);
         let aside = lab.monitor.keep_aside(&berry, "notes.md", &theirs.text()).unwrap();
         assert!(matches!(
           lab.monitor.save_notes("berry", &theirs, "Mine too\n"),
@@ -2637,14 +2608,11 @@ pub mod tests {
         assert!(came.values().all(|read| *read == Ok(Some(1))), "{came:?}");
         // The thread can still write a file or two, so this waits for a round with no news.
         let quiet = |seen: &mut BTreeMap<LogOf, Stamp>| {
-          for _ in 0..1000 {
+          lab.monitor.wait_until("a round with no news", || {
             mako_docs::tally::take();
-            if round(&lab.monitor, seen).values().all(|read| *read == Ok(None)) {
-              return mako_docs::tally::take();
-            }
-            std::thread::sleep(Duration::from_millis(10));
-          }
-          panic!("each round has news");
+            round(&lab.monitor, seen).values().all(|read| *read == Ok(None))
+          });
+          mako_docs::tally::take()
         };
         let nothing = mako_docs::tally::Tally {
           files: Vec::new(),
@@ -2814,12 +2782,9 @@ pub mod tests {
         assert!(lab.log("pi").contains("The log starts here, on "));
         // The next look takes what is in the file off the list.
         lab.look(&ssh("pi", 1), "6.2");
-        for _ in 0..1000 {
-          if lab.monitor.store.changes("pi").unwrap().is_empty() {
-            break;
-          }
-          std::thread::sleep(Duration::from_millis(10));
-        }
+        lab
+          .monitor
+          .wait_until("an empty list", || lab.monitor.store.changes("pi").unwrap().is_empty());
         let other = lab.docs.path().join("other");
         std::fs::create_dir(&other).unwrap();
         lab.pick(&other);
@@ -2844,13 +2809,7 @@ pub mod tests {
         rename(&docs, &away);
         lab.monitor.keeper.follow_settings();
         let until = |is_so: &dyn Fn(&crate::Docs) -> bool| {
-          for _ in 0..1000 {
-            if is_so(&lab.monitor.docs()) {
-              return;
-            }
-            std::thread::sleep(Duration::from_millis(10));
-          }
-          panic!("{:?}", lab.monitor.docs());
+          lab.monitor.wait_until("other docs", || is_so(&lab.monitor.docs()));
         };
         until(&|docs| docs.problem.is_some());
         lab.look(&ssh("pi", 1), "6.2");
@@ -2876,25 +2835,31 @@ pub mod tests {
         let (docs, away) = (lab.docs.path().join("docs"), lab.docs.path().join("away"));
         std::fs::create_dir(&docs).unwrap();
         lab.pick(&docs);
-        let (written, failed) = (AtomicBool::new(false), AtomicBool::new(false));
+        let (tell, heard) = std::sync::mpsc::channel();
+        let (give_back, given_back) = std::sync::mpsc::channel();
         std::thread::scope(|scope| {
-          scope.spawn(|| {
+          let lab = &lab;
+          let file = docs.join("lab-log.md");
+          scope.spawn(move || {
             // It goes on until a write met the folder gone, and then for a few more.
-            let (mut number, mut left) = (0, 5);
+            let (mut number, mut left, mut has_failed) = (0, 5, false);
             let deadline = Instant::now() + Duration::from_secs(60);
             while left > 0 {
               assert!(Instant::now() < deadline, "no write of {number} met the folder gone");
-              // The user presses "Save" again after a failure.
-              while let Err(problem) = lab.monitor.note(&LogOf::Lab, &words(&format!("Entry {number}."))) {
-                assert!(Instant::now() < deadline, "entry {number} never got in: {problem}");
-                failed.store(true, Ordering::SeqCst);
-                std::thread::sleep(Duration::from_millis(10));
+              let entry = words(&format!("Entry {number}."));
+              let written = lab.monitor.note(&LogOf::Lab, &entry);
+              let _ = tell.send(written.is_ok());
+              if written.is_err() {
+                assert!(!has_failed, "entry {number} failed with the folder there");
+                has_failed = true;
+                // The user presses "Save" again once the folder is back.
+                given_back.recv().unwrap();
+                lab.monitor.note(&LogOf::Lab, &entry).unwrap();
               }
-              written.store(true, Ordering::SeqCst);
               number += 1;
-              left -= i32::from(failed.load(Ordering::SeqCst));
+              left -= i32::from(has_failed);
             }
-            let text = std::fs::read_to_string(docs.join("lab-log.md")).unwrap();
+            let text = std::fs::read_to_string(file).unwrap();
             for number in 0..number {
               assert_eq!(
                 text.matches(&format!("Entry {number}.\n")).count(),
@@ -2903,11 +2868,12 @@ pub mod tests {
               );
             }
           });
-          super::key_owner::wait("no entry", || written.load(Ordering::SeqCst));
+          assert!(heard.recv().unwrap(), "no entry");
           rename(&docs, &away);
-          super::key_owner::wait("no failure", || failed.load(Ordering::SeqCst));
+          assert!(heard.iter().any(|is_written| !is_written), "no failure");
           assert!(!docs.exists());
           rename(&away, &docs);
+          give_back.send(()).unwrap();
         });
       }
 
@@ -3143,10 +3109,15 @@ pub mod tests {
             std::thread::scope(|scope| {
               let hide = || {
                 monitor.ask_collecting(collecting);
-                let following = scope.spawn(|| monitor.follow_collecting());
-                // It must not give up while the edit runs. A slow computer can only hide that it did.
-                std::thread::sleep(Duration::from_millis(50));
-                assert!(!following.is_finished());
+                // It must not give up while the edit runs, so the edit holds what it waits for.
+                assert!(monitor.displays.try_lock().is_err());
+                let (tell, started) = std::sync::mpsc::channel();
+                let monitor = &monitor;
+                scope.spawn(move || {
+                  tell.send(()).unwrap();
+                  monitor.follow_collecting();
+                });
+                started.recv().unwrap();
               };
               let result = if is_layout {
                 monitor.change_layout("pi", &[], |_| {
@@ -3173,19 +3144,22 @@ pub mod tests {
         let host = Host::new("pi", "127.0.0.1:1", SourceType::Ssh).unwrap();
         monitor.add_host(host, "").unwrap();
         monitor.set_collecting(false);
-        let (is_writing, may_end) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
+        let is_writing = Arc::new(AtomicBool::new(false));
+        let (tell, started) = std::sync::mpsc::channel();
+        let (let_end, may_end) = std::sync::mpsc::channel();
         let task = {
-          let (is_writing, may_end) = (is_writing.clone(), may_end.clone());
+          let is_writing = is_writing.clone();
           // As a watch that waits for the database, which nothing can abort.
           monitor.runtime.spawn(async move {
             tokio::task::block_in_place(|| {
               is_writing.store(true, Ordering::SeqCst);
-              wait("nobody let it end", || may_end.load(Ordering::SeqCst));
+              tell.send(()).unwrap();
+              may_end.recv().unwrap();
               is_writing.store(false, Ordering::SeqCst);
             });
           })
         };
-        wait("no write", || is_writing.load(Ordering::SeqCst));
+        started.recv().unwrap();
         monitor.watches()[0].task = Some(task);
         let has_task = || {
           let watches = monitor.watches.try_lock().ok()?;
@@ -3200,7 +3174,7 @@ pub mod tests {
           assert!(!hiding.is_finished());
           assert!(is_writing.load(Ordering::SeqCst));
           assert_eq!(has_task(), Some(false));
-          may_end.store(true, Ordering::SeqCst);
+          let_end.send(()).unwrap();
         });
         assert!(!is_writing.load(Ordering::SeqCst));
         assert_eq!(has_task(), Some(true));
@@ -3356,14 +3330,12 @@ pub mod tests {
 
       use super::*;
 
-      pub fn wait(what: &str, is_done: impl Fn() -> bool) {
-        for _ in 0..1000 {
-          if is_done() {
-            return;
-          }
-          std::thread::sleep(Duration::from_millis(10));
-        }
-        panic!("{what}");
+      pub fn wait(what: &str, is_done: impl FnMut() -> bool) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+          .enable_time()
+          .build()
+          .unwrap();
+        assert!(crate::changes::wait(&runtime, crate::changes::HANG, is_done), "{what}");
       }
 
       /// Waits for the one host to stop for this reason.

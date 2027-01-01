@@ -220,8 +220,8 @@ async fn hear(
 }
 
 #[cfg(test)]
-mod tests {
-  use std::sync::atomic::{AtomicUsize, Ordering};
+pub(crate) mod tests {
+  use std::path::Path;
 
   use mako_config::File;
   use mako_watcher::{Running, StateFile, call::Caller};
@@ -229,6 +229,7 @@ mod tests {
 
   use super::*;
   use crate::{
+    changes::{HANG, until},
     daemon::{self, way::Way},
     monitor::tests::monitor::StandIn,
   };
@@ -236,7 +237,7 @@ mod tests {
   /// A settings file, a history and the folder of a watcher, with a way to start one in this process.
   struct Lab {
     folder: PathBuf,
-    starts: Arc<AtomicUsize>,
+    starts: Arc<Mutex<usize>>,
     watcher: Arc<Mutex<Watcher>>,
     _temp: tempfile::TempDir,
   }
@@ -263,7 +264,7 @@ mod tests {
       let config = folder.with_file_name("config.toml");
       let history = folder.with_file_name("history.db");
       let start: Start = Box::new(move || {
-        starts.fetch_add(1, Ordering::SeqCst);
+        *lock(&starts) += 1;
         let (file, folder, history) = (
           File::new(Some(config.clone())).unwrap(),
           folder.clone(),
@@ -278,13 +279,29 @@ mod tests {
     }
 
     async fn until(&self, state: &WatcherState) {
-      let until = async {
-        while lock(&self.watcher).state() != state {
-          tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-      };
-      timeout(Duration::from_secs(20), until).await.unwrap();
+      let is_so = until(|| lock(&self.watcher).state() == state);
+      timeout(HANG, is_so).await.unwrap();
     }
+  }
+
+  /// Waits until a watcher runs in this folder and answers, as Mako itself finds out.
+  pub async fn until_there(folder: &Path) {
+    let watcher = Arc::<Mutex<Watcher>>::default();
+    let following = tokio::spawn(follow(folder.to_owned(), Box::new(|| Ok(())), watcher.clone(), |_| {}));
+    let is_there = || {
+      let watcher = lock(&watcher);
+      !matches!(
+        watcher.state(),
+        WatcherState::Connecting | WatcherState::NoAnswer { .. }
+      )
+    };
+    timeout(HANG, until(is_there)).await.expect("no watcher came");
+    following.abort();
+  }
+
+  /// Waits until Mako asked this watcher something.
+  async fn until_asked(watcher: &way::stand_in::StandIn) {
+    until(|| !watcher.script().heard.is_empty()).await;
   }
 
   mod follow {
@@ -305,7 +322,7 @@ mod tests {
       old.stop().await;
       lab.until(&WatcherState::Watching).await;
       assert_eq!(way::meet(&lab.folder).await.unwrap().version, Updater::VERSION);
-      assert_eq!(lab.starts.load(Ordering::SeqCst), 1);
+      assert_eq!(*lock(&lab.starts), 1);
     }
 
     #[tokio::test]
@@ -316,14 +333,14 @@ mod tests {
       failed.show(WatcherReport::Stopped);
       let starts = lab.starts.clone();
       let start: Start = Box::new(move || {
-        starts.fetch_add(1, Ordering::SeqCst);
+        *lock(&starts) += 1;
         Ok(())
       });
       tokio::spawn(follow(lab.folder.clone(), start, lab.watcher.clone(), |_| {}));
       lab.until(&WatcherState::Stopped).await;
       let stop = serde_json::to_string(&Question::Stop).unwrap();
       let stops = failed.script().heard.iter().filter(|heard| **heard == stop).count();
-      assert_eq!((stops, lab.starts.load(Ordering::SeqCst)), (1, 1));
+      assert_eq!((stops, *lock(&lab.starts)), (1, 1));
     }
 
     #[tokio::test]
@@ -336,23 +353,13 @@ mod tests {
           .as_ref()
           .map(|shown| shown.watching.setup.hosts.len())
       };
-      let has_host = async {
-        while hosts() != Some(1) {
-          tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-      };
-      timeout(Duration::from_secs(20), has_host).await.unwrap();
+      timeout(HANG, until(|| hosts() == Some(1))).await.unwrap();
       assert_eq!(lock(&lab.watcher).state(), &WatcherState::Watching);
       let talk = way::meet(&lab.folder).await.unwrap();
       assert!(stop(talk).await);
-      let again = async {
-        while lab.starts.load(Ordering::SeqCst) < 2 {
-          tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-      };
-      timeout(Duration::from_secs(20), again).await.unwrap();
+      timeout(HANG, until(|| *lock(&lab.starts) == 2)).await.unwrap();
       lab.until(&WatcherState::Watching).await;
-      assert_eq!(lab.starts.load(Ordering::SeqCst), 2);
+      assert_eq!(*lock(&lab.starts), 2);
     }
   }
 
@@ -382,13 +389,6 @@ mod tests {
       .0
     }
 
-    /// Waits until Mako asked this watcher something.
-    async fn until_asked(watcher: &way::stand_in::StandIn) {
-      while watcher.script().heard.is_empty() {
-        tokio::time::sleep(Duration::from_millis(20)).await;
-      }
-    }
-
     #[tokio::test]
     async fn it_gives_up_on_a_watcher_that_never_reports() {
       let lab = Lab::new();
@@ -412,7 +412,7 @@ mod tests {
         let state = WatcherState::CannotRead(Unusable::Damaged);
         lab.until(&state).await;
         tokio::time::pause();
-        tokio::time::sleep(Duration::from_secs(24 * 60 * 60)).await;
+        tokio::time::advance(Duration::from_secs(24 * 60 * 60)).await;
         tokio::time::resume();
         watcher.show(WatcherReport::Stopped);
         lab.until(&WatcherState::Stopped).await;
@@ -454,9 +454,7 @@ mod tests {
       watcher.script().reaction = way::stand_in::Reaction::Silent;
       let talk = way::meet(&lab.folder).await.unwrap();
       let quiet = async {
-        while watcher.script().heard.is_empty() {
-          tokio::time::sleep(Duration::from_millis(20)).await;
-        }
+        until_asked(&watcher).await;
         // From here on nothing moves but the clock.
         tokio::time::pause();
       };

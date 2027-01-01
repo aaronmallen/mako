@@ -1127,11 +1127,7 @@ mod tests {
           .enable_all()
           .build()
           .unwrap();
-        let deadline = Instant::now() + WAIT;
-        while runtime.block_on(daemon::way::meet(&watcher)).is_err() {
-          assert!(Instant::now() < deadline);
-          std::thread::sleep(Duration::from_millis(10));
-        }
+        runtime.block_on(crate::watcher::tests::until_there(&watcher));
         let Some(Note::Asked(asked)) = note(&lab.folder).unwrap() else {
           panic!()
         };
@@ -1385,13 +1381,9 @@ mod tests {
           .spawn()
           .unwrap();
         monitor.follow_watcher(root.path().join("watcher"), Box::new(|| Ok(())));
-        let deadline = Instant::now() + WAIT;
-        while monitor.current().is_err() {
-          if Instant::now() > deadline {
-            let _ = watcher.kill();
-            panic!("watcher did not start");
-          }
-          std::thread::sleep(Duration::from_millis(10));
+        if !crate::changes::wait(&monitor.runtime, WAIT, || monitor.current().is_ok()) {
+          let _ = watcher.kill();
+          panic!("watcher did not start");
         }
         let question = monitor.read_import(&path).unwrap();
         let copy = monitor.ask_import(&question).unwrap();
