@@ -678,9 +678,8 @@ mod tests {
       async fn it_answers_only_who_knows_the_secret() {
         let lab = Lab::new();
         let _agent = lab.start().await;
-        let ask_with = async |change: fn(&mut Line), question: &str| {
+        let ask = async |question: &str| {
           let (mut line, randoms) = meet(&lab.state).await.unwrap();
-          change(&mut line);
           line
             .say_signed(Step::Question, &randoms, question.into())
             .await
@@ -688,11 +687,20 @@ mod tests {
           line.hear_signed(Step::Answer, &randoms, ANSWER_LIMIT).await
         };
         let list = r#"{"type":"approvals"}"#;
-        assert!(ask_with(|_| {}, list).await.unwrap().contains(r#""approvals":[]"#));
-        let unknown = ask_with(|_| {}, r#"{"type":"new"}"#).await.unwrap();
+        assert!(ask(list).await.unwrap().contains(r#""approvals":[]"#));
+        let unknown = ask(r#"{"type":"new"}"#).await.unwrap();
         assert!(unknown.contains(r#""type":"unknown""#), "{unknown}");
-        let stranger = ask_with(|line| line.secret = Bytes::random().unwrap(), list).await;
-        assert!(stranger.is_err());
+        let (mut stranger, randoms) = meet(&lab.state).await.unwrap();
+        stranger.secret = Bytes::random().unwrap();
+        stranger
+          .say_signed(Step::Question, &randoms, list.into())
+          .await
+          .unwrap();
+        let mut heard = Vec::new();
+        // Some systems call the end of this connection an error. What counts is that no byte came before it.
+        let end = timeout(Duration::from_secs(60), stranger.stream.read_to_end(&mut heard));
+        let _ = end.await.expect("the agent keeps the connection");
+        assert_eq!(String::from_utf8_lossy(&heard), "");
       }
 
       #[tokio::test]
