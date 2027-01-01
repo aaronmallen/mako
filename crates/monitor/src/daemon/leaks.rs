@@ -686,6 +686,22 @@ fn app(state: &str, is_in_trouble: bool) -> Value {
   })
 }
 
+/// Every mark and every one of these addresses that the end of a text can be the beginning of. Four letters tell one mark
+/// from the others.
+fn begun(text: &str, addresses: &[String]) -> BTreeSet<String> {
+  let marks = Place::ALL.map(|place| (format!("{place:?}"), place.mark()));
+  let addresses = addresses.iter().map(|address| (address.clone(), address.clone()));
+  let all: Vec<_> = marks.into_iter().chain(addresses).collect();
+  let ends = (4..=text.len().min(32))
+    .rev()
+    .filter_map(|length| text.get(text.len() - length..));
+  let begun = ends.map(|end| {
+    let those = all.iter().filter(|(_, text)| text.starts_with(end));
+    those.map(|(name, _)| name.clone()).collect::<BTreeSet<_>>()
+  });
+  begun.into_iter().find(|those| !those.is_empty()).unwrap_or_default()
+}
+
 /// Checks the fields of each answer, and gives each mark and address in all of them.
 fn check_answers(answers: &[Vec<u8>], addresses: &[String]) -> BTreeSet<String> {
   for answer in answers {
@@ -754,6 +770,18 @@ fn check_requests(site: &Site, own: &[Place], header: Option<&str>, addresses: &
     body(&request);
   }
   assert_eq!(&all - &places(&MAY_LEAVE), own);
+}
+
+/// Checks the beginning of an answer that the watcher did not finish, and gives each mark and address in it. A watcher
+/// that stops leaves a large report where it is, and Mako takes that for the end of the connection. The test waits for
+/// every other answer, so nothing but a report can be cut off.
+fn check_rest(rest: &str, addresses: &[String], may_see: &BTreeSet<String>) -> BTreeSet<String> {
+  const REPORT: &str = r#"{"type":"report","report":"#;
+  assert!(rest.starts_with(REPORT) || REPORT.starts_with(rest), "{rest}");
+  // The cut can go through a mark or an address. One that Mako may see can begin in the same way.
+  let begun = begun(rest, addresses);
+  assert!(begun.is_empty() || !begun.is_disjoint(may_see), "{begun:?}: {rest}");
+  leaked(rest.as_bytes(), addresses)
 }
 
 /// Checks the fields and the marks of each request to a service.
@@ -973,6 +1001,54 @@ fn write_setup(folder: &Path, setup: &Setup) {
   mako_files::save(&folder.join(FILE), contents.to_string().as_bytes()).unwrap();
 }
 
+mod check_rest {
+  use pretty_assertions::assert_eq;
+
+  use super::*;
+
+  const NAS: &str = "127.0.0.1:4100";
+  const SERVICE: &str = "127.0.0.1:4200";
+
+  fn check(end: &str) -> BTreeSet<String> {
+    let may_see = [NAS.to_owned(), format!("{:?}", Place::App)].into();
+    let rest = format!(r#"{{"type":"report","report":{{"watching":{{"a":"{end}"#);
+    super::check_rest(&rest, &[NAS.into(), SERVICE.into()], &may_see)
+  }
+
+  #[test]
+  fn it_finds_what_leaks_before_the_cut_and_at_it() {
+    let (app, key) = (Place::App.mark(), Place::TrueNasKey.mark());
+    for (end, leaks) in [
+      (String::new(), vec![]),
+      (format!("{key}\",\"b"), vec![format!("{:?}", Place::TrueNasKey)]),
+      (format!("http://{SERVICE}/"), vec![SERVICE.to_owned()]),
+      // These may be the beginning of one that Mako may see.
+      (app[..7].into(), vec![]),
+      (NAS[..11].into(), vec![]),
+    ] {
+      assert_eq!(check(&end), leaks.into_iter().collect(), "{end}");
+    }
+  }
+
+  #[test]
+  #[should_panic(expected = "{\"TrueNasKey\"}")]
+  fn it_refuses_a_key_that_the_cut_goes_through() {
+    check(&Place::TrueNasKey.mark()[..5]);
+  }
+
+  #[test]
+  #[should_panic(expected = "{\"127.0.0.1:4200\"}")]
+  fn it_refuses_an_address_that_the_cut_goes_through() {
+    check(&SERVICE[..12]);
+  }
+
+  #[test]
+  #[should_panic(expected = "stopping")]
+  fn it_refuses_any_other_answer() {
+    super::check_rest(r#"{"type":"stopping"#, &[], &BTreeSet::new());
+  }
+}
+
 mod run_with {
   use pretty_assertions::assert_eq;
 
@@ -1118,12 +1194,15 @@ mod run_with {
     for greeting in mako.greetings() {
       check_greeting(&greeting);
     }
-    assert_eq!(mako.rest().await, Vec::<String>::new());
-    let seen = check_answers(&mako.answers(), &everything);
+    let rests = mako.rest().await;
+    let mut seen = check_answers(&mako.answers(), &everything);
     // The Mako with the secret sees the address of each host, and of a service of the user alone.
     let mut may_see = &places(&MAY_SEE) | &places(&MAY_LEAVE);
     may_see.extend(hosts.addresses());
     may_see.extend([&sites.outside, &sites.sentry, &sites.webhook].map(address));
+    for rest in &rests {
+      seen.extend(check_rest(rest, &everything, &may_see));
+    }
     assert_eq!(&seen - &may_see, BTreeSet::new());
     check_services(&sites, &everything);
   }
