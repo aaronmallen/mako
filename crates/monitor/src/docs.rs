@@ -1160,6 +1160,56 @@ fn unread(error: mako_store::Error) -> Problem {
 mod tests {
   use super::*;
 
+  mod agent_log {
+    use super::*;
+
+    mod take {
+      use mako_model::Sign;
+      use pretty_assertions::assert_eq;
+      use tokio::sync::mpsc::unbounded_channel;
+
+      use super::*;
+
+      #[test]
+      fn it_is_done_only_once_it_had_room_for_all() {
+        // Six of these fit, and not seven.
+        let text = "x".repeat(LOG_LIMIT * 3 / 20);
+        let entry = |number: i64| {
+          Entry::new(EntryKind::Changes, number, number)
+            .with_id(format!("a1-{number}"))
+            .with_lines(vec![Line::new(Sign::Came, text.clone())])
+        };
+        let (ask, mut requests) = unbounded_channel();
+        let mut log = AgentLog::new("127.0.0.1:1".into(), ask);
+        log.newest = "a1-8".into();
+        assert!(log.ask_after(&BTreeMap::new()));
+        assert_eq!(requests.try_recv(), Ok(None));
+        log.take((1..=8).map(entry).collect(), None, true);
+        let part = Fetched {
+          entries: 6,
+          from: 1,
+          is_done: false,
+          to: 6,
+        };
+        assert_eq!(log.fetched, Some(part));
+
+        // The docs have them now.
+        log.entries.clear();
+        log.size = 0;
+        assert!(log.ask_after(&[("a1".to_owned(), 6)].into()));
+        assert_eq!(requests.try_recv(), Ok(Some("a1-6".into())));
+        log.take((7..=8).map(entry).collect(), None, true);
+        let all = Fetched {
+          entries: 8,
+          is_done: true,
+          to: 8,
+          ..part
+        };
+        assert_eq!(log.fetched, Some(all));
+      }
+    }
+  }
+
   mod files {
     use super::*;
 
