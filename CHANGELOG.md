@@ -32,6 +32,7 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
 
 ### Fixed
 
+- Mako no longer hangs when a pipe takes the place of its settings file, and it refuses settings larger than 32 MB.
 - On macOS, a key that you deleted no longer comes back when Mako cannot lock its file for the keys. Mako then changes
   no key and says so.
 - When another program changes where the link of a theme leads while you save the theme, Mako no longer writes over the

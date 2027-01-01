@@ -1,5 +1,6 @@
 use std::{
-  io::Write,
+  fs::Metadata,
+  io::{Read, Write},
   path::{Path, PathBuf},
 };
 
@@ -9,7 +10,10 @@ use mako_model::ItemId;
 use serde::de::{DeserializeOwned, IntoDeserializer};
 use toml_edit::{ArrayOfTables, DocumentMut, Item, Table};
 
-use crate::{Error, Host, Layout, Panel, Settings, Themes, env};
+use crate::{Error, Host, Layout, Panel, Settings, Themes, env, theme};
+
+/// How many bytes the settings can have. An import has 16 MB at most, and this leaves room for what stays here.
+const LIMIT: u64 = 32 * 1024 * 1024;
 
 #[derive(Clone, Debug, Getters)]
 pub struct File {
@@ -36,6 +40,10 @@ impl File {
   }
 
   pub fn load(&self) -> Result<Settings, Error> {
+    // Without this, a pipe in its place would hold up Mako. The read below tells of any other error.
+    if let Ok(metadata) = std::fs::metadata(&self.path) {
+      check(&metadata)?;
+    }
     let settings: Settings = Compote::from(Serialized::defaults(Settings::default()))
       .merge(Toml::path(&self.path))
       .merge(Env::prefixed("MAKO_").split("__").ignore(env::COMPOTE_IGNORE))
@@ -46,8 +54,8 @@ impl File {
 
   pub fn save(&self, before: &Settings, after: &Settings) -> Result<(), Error> {
     after.validate()?;
-    let source = match std::fs::read_to_string(&self.path) {
-      Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+    let source = match read_source(&self.path) {
+      Err(Error::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
       source => source?,
     };
     let mut document: DocumentMut = source.parse()?;
@@ -92,7 +100,9 @@ impl File {
       }
     }
     save_hosts(&mut document, before.hosts(), after.hosts())?;
-    write(&self.path, &document.to_string())
+    let text = document.to_string();
+    check_size(text.len() as u64)?;
+    write(&self.path, &text)
   }
 
   /// The folder with the themes, beside this file.
@@ -128,6 +138,20 @@ fn changed(mut table: Table, old: &Table, new: &Table) -> Table {
   table
 }
 
+fn check(metadata: &Metadata) -> Result<(), Error> {
+  if !metadata.is_file() {
+    return Err(Error::Invalid("the settings are not in a regular file".into()));
+  }
+  check_size(metadata.len())
+}
+
+fn check_size(size: u64) -> Result<(), Error> {
+  if size > LIMIT {
+    return Err(Error::Invalid("the settings are larger than 32 MB".into()));
+  }
+  Ok(())
+}
+
 /// Whether nobody can read which hosts wait for a key.
 fn has_lost_marks(waiting: &Item) -> bool {
   !waiting.is_table_like()
@@ -147,6 +171,17 @@ fn moved_meanwhile() -> Error {
 
 fn read<T: DeserializeOwned>(item: &Item) -> Option<T> {
   T::deserialize(item.clone().into_value().ok()?.into_deserializer()).ok()
+}
+
+fn read_source(path: &Path) -> Result<String, Error> {
+  // It looks twice, since another file can take the place meanwhile.
+  check(&std::fs::metadata(path)?)?;
+  let file = theme::open(path)?;
+  check(&file.metadata()?)?;
+  let mut source = String::new();
+  file.take(LIMIT + 1).read_to_string(&mut source)?;
+  check_size(source.len() as u64)?;
+  Ok(source)
 }
 
 fn rows(layout: &Option<Layout<Panel>>) -> Option<&[Vec<Vec<Panel>>]> {
@@ -967,6 +1002,41 @@ mod tests {
       }
 
       #[test]
+      fn it_refuses_a_file_over_the_limit_and_leaves_it() {
+        let (_directory, file) = file(&"#".repeat(LIMIT as usize));
+        let settings = file.load().unwrap();
+        let changed = settings.clone().with_redraw(crate::Redraw::TWO);
+        // The file fits, and the one with the change would not.
+        for size in [LIMIT, LIMIT + 1] {
+          std::fs::File::options()
+            .write(true)
+            .open(file.path())
+            .unwrap()
+            .set_len(size)
+            .unwrap();
+          let error = file.save(&settings, &changed).unwrap_err();
+          assert_eq!(error.to_string(), "the settings are larger than 32 MB");
+          assert_eq!(file.path().metadata().unwrap().len(), size);
+        }
+        assert!(file.load().is_err());
+      }
+
+      #[cfg(unix)]
+      #[test]
+      fn it_refuses_a_pipe_without_waiting() {
+        use std::os::unix::fs::FileTypeExt;
+
+        let (_directory, file) = file("vim_keys = false\n");
+        let settings = file.load().unwrap();
+        std::fs::remove_file(file.path()).unwrap();
+        let made = std::process::Command::new("mkfifo").arg(file.path()).status().unwrap();
+        assert!(made.success());
+        let changed = settings.clone().with_redraw(crate::Redraw::TWO);
+        assert!(file.save(&settings, &changed).is_err() && file.load().is_err());
+        assert!(file.path().metadata().unwrap().file_type().is_fifo());
+      }
+
+      #[test]
       fn it_refuses_a_size_for_rows_that_another_mako_moved() {
         use mako_model::Metric;
 
@@ -1058,6 +1128,20 @@ mod tests {
         assert!(file.load().unwrap().left_approvals().is_empty());
         let saved = std::fs::read_to_string(file.path()).unwrap();
         assert!(saved.contains("# mine\nextra = 1"), "{saved}");
+      }
+
+      #[test]
+      fn it_saves_again_after_the_largest_import() {
+        let (_directory, file) = file("");
+        let host = Host::new("box", "box.lan", crate::SourceType::Ssh).unwrap();
+        let large = host.with_description("x".repeat(16 * 1024 * 1024));
+        let before = Settings::default();
+        let imported = before.clone().with_host(large).unwrap();
+        file.save(&before, &imported).unwrap();
+        file
+          .save(&imported, &imported.clone().with_redraw(crate::Redraw::TWO))
+          .unwrap();
+        assert_eq!(file.load().unwrap().redraw(), crate::Redraw::TWO);
       }
     }
 
