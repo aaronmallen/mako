@@ -238,11 +238,8 @@ mod tests {
 
   #[cfg(unix)]
   mod end {
-    use std::time::Instant;
-
     use super::*;
-
-    const LONG: Duration = Duration::from_secs(60);
+    use crate::pipe::{LONG, Pipe};
 
     /// A look that ends with its test, also when that fails.
     struct Look(Option<Child>);
@@ -255,40 +252,16 @@ mod tests {
       }
     }
 
-    /// Whether a process runs. A container may have nobody who clears away one that ended, which Linux marks with a Z.
-    fn is_running(id: &str) -> bool {
-      if let Ok(state) = std::fs::read_to_string(format!("/proc/{id}/stat")) {
-        return !state.rsplit(')').next().unwrap().trim_start().starts_with('Z');
-      }
-      let mut kill = Command::new("sh");
-      kill.args(["-c", "kill -0 \"$1\"", "sh", id]).stderr(Stdio::null());
-      kill.status().unwrap().success()
-    }
-
     #[test]
     fn it_ends_a_program_with_all_that_it_started() {
-      let folder = tempfile::tempdir().unwrap();
-      let path = folder.path().join("id");
-      // The file has its name only once it is whole.
-      let script = format!(
-        "sleep 600 & echo $! > '{0}.new'; mv '{0}.new' '{0}'; sleep 600",
-        path.display()
-      );
-      let (child, _output) = start(command().0, &script).unwrap();
+      let (begun, hold) = (Pipe::new(), Pipe::new());
+      let script = format!("cat {0} & echo >{1}; cat {0}", hold.path(), begun.path());
+      let (child, output) = start(command().0, &script).unwrap();
       let look = Look(Some(child));
-      let started = Instant::now();
-      while !path.exists() {
-        assert!(started.elapsed() < LONG);
-        std::thread::sleep(Duration::from_millis(10));
-      }
-      let id = std::fs::read_to_string(path).unwrap();
-      assert!(is_running(id.trim()));
+      begun.wait();
       drop(look);
-      let started = Instant::now();
-      while is_running(id.trim()) {
-        assert!(started.elapsed() < LONG);
-        std::thread::sleep(Duration::from_millis(10));
-      }
+      // The output ends with the last program that has it.
+      assert_eq!(output.recv_timeout(LONG).unwrap().unwrap(), b"");
     }
   }
 
@@ -300,6 +273,7 @@ mod tests {
     use pretty_assertions::assert_eq;
 
     use super::*;
+    use crate::pipe::Pipe;
 
     /// Asks both engines for their containers with these programs in their place. It also gives each call they got.
     fn ask_engines(docker: &str, podman: &str, variables: &[(&str, &str)]) -> (Vec<Part<Vec<Container>>>, String) {
@@ -386,7 +360,8 @@ mod tests {
     #[test]
     fn it_ends_a_docker_that_hangs_and_reads_the_rest() {
       let script = SCRIPT.replace("limit 10 ", "limit 1 ");
-      let inventory = look_with_docker(&script, "exec sleep 600");
+      let hold = Pipe::new();
+      let inventory = look_with_docker(&script, &format!("exec cat {}", hold.path()));
       let docker = inventory.containers()[0].items();
       assert_eq!(docker, &Part::Failed("it did not answer in time".into()));
       assert!(inventory.facts().kernel().read().is_some());
@@ -394,7 +369,9 @@ mod tests {
 
     #[test]
     fn it_ends_a_look_that_hangs() {
-      let error = super::super::output((command().0, "sleep 600"), Duration::from_millis(300)).unwrap_err();
+      let hold = Pipe::new();
+      let script = format!("cat {}", hold.path());
+      let error = super::super::output((command().0, &script), Duration::from_millis(1)).unwrap_err();
       assert!(matches!(error, Error::Slow), "{error}");
     }
 

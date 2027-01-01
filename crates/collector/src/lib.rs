@@ -3,6 +3,8 @@ mod filter;
 mod gpu;
 pub mod inventory;
 mod local;
+#[cfg(all(test, unix))]
+mod pipe;
 mod quick;
 mod remote;
 mod slower;

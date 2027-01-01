@@ -345,13 +345,12 @@ mod tests {
     fn it_gives_the_name_of_a_program_and_not_its_arguments() {
       use std::os::unix::process::CommandExt;
 
-      let (port, script) = (
-        std::net::TcpListener::bind("127.0.0.1:0").unwrap(),
-        "sleep 600 # hunter2",
-      );
+      let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+      let hold = crate::pipe::Pipe::new();
+      let script = format!("cat {} # hunter2", hold.path());
       let socket = std::os::fd::OwnedFd::from(port.try_clone().unwrap());
       let mut child = std::process::Command::new("sh")
-        .args(["-c", script, "--password=hunter2"])
+        .args(["-c", &script, "--password=hunter2"])
         .process_group(0)
         .stdin(socket)
         .spawn()

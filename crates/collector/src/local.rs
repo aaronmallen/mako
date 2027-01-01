@@ -442,7 +442,6 @@ mod tests {
       #[test]
       fn it_reads_this_host() {
         let mut collector = Collector::new(true).unwrap();
-        std::thread::sleep(sysinfo::MINIMUM_CPU_UPDATE_INTERVAL);
         let snapshot = collector.snapshot();
         assert!(snapshot.core_count() > 0);
         assert!(snapshot.memory().used() > 0 && snapshot.memory().used() <= snapshot.memory().total());
@@ -516,8 +515,7 @@ mod tests {
     use pretty_assertions::assert_eq;
 
     use super::*;
-
-    const LONG: Duration = Duration::from_secs(60);
+    use crate::pipe::{LONG, Pipe};
 
     fn shell(script: &str) -> Command {
       let mut command = Command::new("sh");
@@ -527,17 +525,29 @@ mod tests {
 
     #[test]
     fn it_ends_a_program_that_hangs_or_that_nobody_needs() {
-      // The output of the first stays open until the inner program is gone too. The second closes it and goes on. Each
-      // would end by itself before `LONG` is over, and then the result would be a text.
-      for script in ["sleep 50 | cat", "exec >&-; sleep 50"] {
-        for (patience, is_over) in [(Duration::from_millis(300), false), (LONG, true)] {
+      // The output of the first stays open until the inner program is gone too. The second closes it and goes on.
+      for (before, after) in [("", " | cat"), ("exec >&-; ", "")] {
+        for (patience, is_over) in [(Duration::from_millis(300), false), (Duration::MAX, true)] {
+          let (begun, hold) = (Pipe::new(), Pipe::new());
+          let script = format!(
+            "{before}{{ echo >{}; read -r _ <{}; }}{after}",
+            begun.path(),
+            hold.path()
+          );
           let over = AtomicBool::new(false);
+          let (end, ended) = mpsc::channel::<()>();
           let read = std::thread::scope(|scope| {
-            scope.spawn(|| {
-              std::thread::sleep(Duration::from_millis(300));
+            let over = &over;
+            scope.spawn(move || {
+              begun.wait();
               over.store(is_over, Ordering::Relaxed);
+              // One that nobody ends comes to its own end here, and then the result is a text.
+              let _ = ended.recv_timeout(LONG);
+              drop(hold);
             });
-            run(shell(script), patience, &over)
+            let read = run(shell(&script), patience, over);
+            drop(end);
+            read
           });
           assert_eq!(read, None);
         }
@@ -550,8 +560,9 @@ mod tests {
       let read = |script: &str| run(shell(script), LONG, &AtomicBool::new(false));
       let limit = inventory::OUTPUT_LIMIT;
       assert_eq!(read(&script(limit)).map(|(text, _)| text.len() as u64), Some(limit));
+      let hold = Pipe::new();
       assert_eq!(
-        read(&format!("{}; sleep 50", script(limit + 1))),
+        read(&format!("{}; cat {}", script(limit + 1), hold.path())),
         Some((String::new(), false))
       );
     }

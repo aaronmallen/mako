@@ -814,12 +814,12 @@ mod tests {
       path::Path,
       process::{Child, ChildStdin, Command, Stdio},
       sync::mpsc,
-      time::Duration,
     };
 
     use pretty_assertions::assert_eq;
 
     use super::*;
+    use crate::pipe::{LONG, Pipe};
 
     /// A shell on this computer that runs the script, as a host does.
     struct Host {
@@ -850,21 +850,18 @@ mod tests {
         host
       }
 
-      /// The next line. The limit only ends a test that hangs.
       fn line(&self) -> String {
-        self.output.recv_timeout(Duration::from_secs(120)).unwrap()
+        self.output.recv_timeout(LONG).unwrap()
       }
 
-      /// Asks for this many readings, one after the other.
+      /// Asks for this many readings, one after the other, and for more until one lies far enough from the first.
       fn read(&mut self, count: usize) {
         let mut parser = Parser {
           is_ready: true,
           ..Parser::default()
         };
-        for index in 0..count {
-          if index == 1 {
-            std::thread::sleep(Duration::from_millis(210));
-          }
+        let (mut index, mut has_snapshot) = (0, false);
+        while index < count || !has_snapshot {
           self.send(&format!("ping {index}\n{}", Group::All.request()));
           assert_eq!(self.line(), format!("@@ pong {index}"));
           let snapshot = loop {
@@ -874,8 +871,11 @@ mod tests {
               other => panic!("{other:?}"),
             }
           };
-          assert_eq!(snapshot.is_some(), index > 0);
+          assert!(!has_snapshot || snapshot.is_some());
+          has_snapshot = snapshot.is_some();
+          assert!(index > 0 || !has_snapshot);
           assert!(snapshot.is_none_or(|snapshot| snapshot.memory().total() > 0));
+          index += 1;
         }
       }
 
@@ -985,14 +985,19 @@ mod tests {
     fn it_answers_two_groups_while_the_third_takes_long() {
       let folder = without_awk();
       let check = |shell: &[&str], path, slow: &str| {
-        // The slow group ends when this file goes, so no slow computer lets it end before the others.
-        let hold = tempfile::NamedTempFile::new().unwrap();
-        let wait = format!("while [ -e '{}' ]; do sleep 0.1; done; ", hold.path().display());
+        // The slow group ends when this goes, so no slow computer lets it end before the others.
+        let hold = Pipe::new();
         let functions: Vec<String> = ["gpu", "quick", "slow"]
           .iter()
-          .map(|name| format!("{name}() {{ {}echo; }}", if *name == slow { wait.as_str() } else { "" }))
+          .map(|name| {
+            format!(
+              "{name}() {{ {}echo; }}",
+              if *name == slow { "read -r _ <&8; " } else { "" }
+            )
+          })
           .collect();
-        let mut host = Host::start(shell, &with_functions(&functions.join("\n")), path);
+        let functions = format!("exec 8<{}\n{}", hold.path(), functions.join("\n"));
+        let mut host = Host::start(shell, &with_functions(&functions), path);
         host.send(&format!("read {slow}\n"));
         let others: Vec<&str> = ["gpu", "quick", "slow"]
           .into_iter()
@@ -1065,11 +1070,12 @@ mod tests {
       use std::os::unix::fs::PermissionsExt;
 
       let folder = without_awk();
+      let hold = Pipe::new();
       // BusyBox can run its own df and ps before looking in PATH.
       for name in ["test-df", "test-ps", "nvidia-smi"] {
         let path = folder.path().join(name);
         let _ = std::fs::remove_file(&path);
-        std::fs::write(&path, "#!/bin/sh\nexec sleep 20\n").unwrap();
+        std::fs::write(&path, format!("#!/bin/sh\nexec cat {}\n", hold.path())).unwrap();
         std::fs::set_permissions(&path, PermissionsExt::from_mode(0o755)).unwrap();
       }
       let script = super::super::script(true)
@@ -1109,10 +1115,10 @@ mod tests {
     fn it_goes_on_while_a_reading_hangs() {
       let folder = without_awk();
       let check = |shell: &[&str], path| {
-        // A reading ends when this file goes, so none ends by itself before the second one starts.
-        let hold = tempfile::NamedTempFile::new().unwrap();
-        let wait = format!("while [ -e '{}' ]; do sleep 0.1; done", hold.path().display());
-        let mut host = Host::start(shell, &with_reading(&format!("echo; {wait}; echo")), path);
+        // Each reading waits for a line, so none ends by itself before the second one starts.
+        let hold = Pipe::new();
+        let script = format!("exec 8<{}\n{}", hold.path(), with_reading("echo; read -r _ <&8; echo"));
+        let mut host = Host::start(shell, &script, path);
         host.send(Group::All.request());
         while host.line() != "all <" {}
         host.send("nonsense\n\nread nothing\n");
@@ -1124,8 +1130,8 @@ mod tests {
             break;
           }
         }
-        drop(hold);
         for _ in 0..2 {
+          hold.go_on();
           while host.line() != "all >" {}
         }
       };

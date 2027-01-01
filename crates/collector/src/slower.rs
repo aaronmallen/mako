@@ -110,6 +110,18 @@ impl<T: Send + 'static> Group<T> {
     self.workers.push(worker);
   }
 
+  /// Takes what this thread has read, or nothing for a reading that failed.
+  fn keep(&mut self, index: usize, read: Option<T>) {
+    let Some(began) = self.workers[index].began.take() else {
+      return;
+    };
+    if let Some(read) = read.filter(|_| self.since.is_none_or(|since| began >= since)) {
+      self.paused = (self.pause)(&read);
+      self.newest = Some(Arc::new(read));
+      self.since = Some(began);
+    }
+  }
+
   fn newest(&mut self, now: Instant, step: Duration) -> Option<Arc<T>> {
     self.take();
     let step = step.max(self.paused);
@@ -141,20 +153,11 @@ impl<T: Send + 'static> Group<T> {
 
   /// Takes what the threads have read since the last call.
   fn take(&mut self) {
-    for worker in &mut self.workers {
-      let Some(began) = worker.began else {
-        continue;
-      };
-      let read = match worker.values.try_recv() {
-        Err(TryRecvError::Empty) => continue,
-        Err(TryRecvError::Disconnected) => None,
-        Ok(read) => read,
-      };
-      worker.began = None;
-      if let Some(read) = read.filter(|_| self.since.is_none_or(|since| began >= since)) {
-        self.paused = (self.pause)(&read);
-        self.newest = Some(Arc::new(read));
-        self.since = Some(began);
+    for index in 0..self.workers.len() {
+      match self.workers[index].values.try_recv() {
+        Err(TryRecvError::Empty) => {}
+        Err(TryRecvError::Disconnected) => self.keep(index, None),
+        Ok(read) => self.keep(index, read),
       }
     }
     // The one that took the place of another is no longer needed once both are free.
@@ -237,11 +240,22 @@ impl Slower {
 }
 
 #[cfg(any(test, feature = "stand-in"))]
-fn hang<T>(resting: &AtomicBool) -> Option<T> {
-  while !resting.load(Ordering::Relaxed) {
-    std::thread::sleep(Duration::from_millis(20));
+fn hang<T>(_: &AtomicBool) -> Option<T> {
+  let (_sender, nothing) = mpsc::channel();
+  nothing.recv().ok()
+}
+
+#[cfg(test)]
+impl<T: Send + 'static> Group<T> {
+  /// Waits for the reading that began at this time, and takes it.
+  fn wait(&mut self, began: Instant) {
+    let mut workers = self.workers.iter();
+    let index = workers.position(|worker| worker.began == Some(began)).unwrap();
+    // The limit only ends a test that hangs.
+    let read = self.workers[index].values.recv_timeout(Duration::from_secs(120));
+    self.keep(index, read.unwrap());
+    self.take();
   }
-  None
 }
 
 #[cfg(test)]
@@ -259,6 +273,11 @@ mod tests {
   use super::*;
 
   const STEP: Duration = Duration::from_millis(100);
+
+  struct Reading {
+    began: Instant,
+    end: mpsc::Sender<Option<u32>>,
+  }
 
   /// A group whose readings a test ends by hand.
   struct Lab {
@@ -288,25 +307,22 @@ mod tests {
     }
 
     /// The reading that began last.
-    fn began(&self) -> mpsc::Sender<Option<u32>> {
-      self.readings.recv_timeout(Duration::from_secs(20)).unwrap()
-    }
-
-    /// Ends a reading and waits until the group has heard of it, without a new call to its threads.
-    fn end(&mut self, reading: &mpsc::Sender<Option<u32>>, value: Option<u32>) {
-      let busy = |group: &Group<u32>| group.workers.iter().filter(|worker| worker.began.is_some()).count();
-      let before = busy(&self.group);
-      reading.send(value).unwrap();
-      let start = Instant::now();
-      while busy(&self.group) == before {
-        assert!(start.elapsed() < Duration::from_secs(20));
-        std::thread::sleep(Duration::from_millis(1));
-        self.group.take();
+    fn began(&self) -> Reading {
+      Reading {
+        began: self.group.asked.unwrap(),
+        end: self.readings.recv_timeout(Duration::from_secs(120)).unwrap(),
       }
     }
 
-    fn has_begun(&self) -> bool {
-      self.readings.recv_timeout(Duration::from_millis(50)).is_ok()
+    /// Ends a reading and waits until the group has heard of it, without a new call to its threads.
+    fn end(&mut self, reading: &Reading, value: Option<u32>) {
+      reading.end.send(value).unwrap();
+      self.group.wait(reading.began);
+    }
+
+    /// Whether the last `pass` asked for a reading.
+    fn has_asked(&self) -> bool {
+      self.group.asked == Some(self.now)
     }
 
     fn pass(&mut self, time: Duration) -> Option<u32> {
@@ -329,7 +345,7 @@ mod tests {
         lab.pass(STEP);
         lab.end(&lab.began(), Some(0));
         assert_eq!(lab.pass(Duration::from_secs(59)), Some(0));
-        assert!(!lab.has_begun());
+        assert!(!lab.has_asked());
         lab.pass(Duration::from_secs(1));
         lab.began();
       }
@@ -340,16 +356,17 @@ mod tests {
         lab.pass(STEP);
         let first = lab.began();
         lab.pass(HANG - STEP);
-        assert!(!lab.has_begun());
+        assert!(!lab.has_asked());
         lab.pass(STEP);
         let second = lab.began();
         lab.pass(HANG * 3);
-        assert!(!lab.has_begun());
+        assert!(!lab.has_asked());
         // Either will do, and a value that is older than the newest one does not count.
         lab.end(&second, Some(2));
         assert_eq!(lab.pass(STEP), Some(2));
         let third = lab.began();
         lab.end(&first, Some(1));
+        assert_eq!(lab.pass(Duration::ZERO), Some(2));
         lab.end(&third, Some(3));
         assert_eq!(lab.pass(Duration::ZERO), Some(3));
         assert_eq!(lab.group.workers.len(), 1);
@@ -364,8 +381,8 @@ mod tests {
         let late = lab.began();
         for _ in 0..200 {
           assert_eq!(lab.pass(STEP), Some(7));
+          assert!(!lab.has_asked());
         }
-        assert!(!lab.has_begun());
         // An ended reading is late too.
         lab.end(&late, None);
         assert_eq!(lab.pass(STEP), Some(7));
@@ -389,7 +406,7 @@ mod tests {
         lab.group.rest();
         lab.group.start(lab.now, Some(5));
         assert_eq!(lab.pass(HANG), Some(5));
-        assert!(!lab.has_begun());
+        assert!(!lab.has_asked());
       }
 
       #[test]
@@ -398,7 +415,7 @@ mod tests {
         lab.pass(STEP);
         let reading = lab.began();
         lab.group.rest();
-        reading.send(Some(1)).unwrap();
+        reading.end.send(Some(1)).unwrap();
         let worker = &lab.group.workers[0];
         assert_eq!(worker.values.recv(), Ok(Some(1)));
         assert!(worker.values.recv().is_err());
@@ -442,18 +459,13 @@ mod tests {
         hold
       }
 
-      /// Reads until `is_done` says so, and returns how many readings came.
-      fn read(slower: &mut Slower, is_done: impl Fn(&Snapshot) -> bool) -> u32 {
-        let mut quick = Quick::new(STEP).unwrap();
-        for count in 1..200 {
-          let (gpus, slow) = slower.newest(STEP);
-          let snapshot = quick.snapshot(gpus.as_deref().cloned(), slow.as_deref());
-          assert!(snapshot.memory().total() > 0);
-          if is_done(&snapshot) {
-            return count;
-          }
-        }
-        panic!("the other group never came");
+      fn read(slower: &mut Slower) -> Snapshot {
+        let (gpus, slow) = slower.newest(STEP);
+        let quick = Quick::new(STEP)
+          .unwrap()
+          .snapshot(gpus.as_deref().cloned(), slow.as_deref());
+        assert!(quick.memory().total() > 0);
+        quick
       }
 
       #[test]
@@ -462,10 +474,11 @@ mod tests {
         let _hold = block(&mut slower.slow);
         let gpus = vec![Gpu::new("card", 12.0)];
         answer(&mut slower.gpus, gpus.clone());
-        read(&mut slower, |snapshot| {
-          assert!(snapshot.tasks_pending());
-          !snapshot.gpus_pending() && *snapshot.gpus() == gpus
-        });
+        assert!(read(&mut slower).tasks_pending());
+        slower.gpus.wait(slower.gpus.asked.unwrap());
+        let snapshot = read(&mut slower);
+        assert!(snapshot.tasks_pending() && !snapshot.gpus_pending());
+        assert_eq!(*snapshot.gpus(), gpus);
       }
 
       #[test]
@@ -474,10 +487,11 @@ mod tests {
         let _hold = block(&mut slower.gpus);
         let tasks = Tasks::Processes(vec![Process::new(1, "init", "root", 0.0, 9)]);
         answer(&mut slower.slow, Snapshot::default().with_tasks(tasks.clone()));
-        read(&mut slower, |snapshot| {
-          assert!(snapshot.gpus_pending());
-          !snapshot.tasks_pending() && *snapshot.tasks() == tasks
-        });
+        assert!(read(&mut slower).gpus_pending());
+        slower.slow.wait(slower.slow.asked.unwrap());
+        let snapshot = read(&mut slower);
+        assert!(snapshot.gpus_pending() && !snapshot.tasks_pending());
+        assert_eq!(*snapshot.tasks(), tasks);
       }
 
       #[test]
