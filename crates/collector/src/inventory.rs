@@ -24,6 +24,14 @@ pub const PATIENCE: Duration = Duration::from_secs(180);
 /// Prints what a Linux or macOS host is. It needs a plain `sh` and no root, and writes nothing.
 pub const SCRIPT: &str = include_str!("inventory.sh");
 
+/// Goes before a script on this computer. The system closes the input once Mako or its agent ends, however that comes, and
+/// then this ends the script with all that it started.
+#[cfg(unix)]
+const WATCH: &str = "exec 4<&0 </dev/null
+{ read -r _; kill -KILL -$$; } <&4 >/dev/null 2>&1 &
+exec 4<&-
+";
+
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
   #[error("the look ended half way")]
@@ -169,22 +177,30 @@ pub fn read() -> Result<Inventory, Error> {
   parse(&output(command(), PATIENCE)?)
 }
 
-/// Starts a program with this input. Its whole output comes once it ends.
+/// Starts a program, or a shell with this script. Its whole output comes once it ends. On Unix, a script ends early when
+/// the input of the child is closed, so keep that.
 pub(crate) fn start(
   mut command: Command,
   script: &str,
 ) -> std::io::Result<(Child, mpsc::Receiver<std::io::Result<Vec<u8>>>)> {
+  #[cfg(unix)]
+  if !script.is_empty() {
+    command.arg("-c").arg(format!("{WATCH}{script}"));
+  }
   let mut child = command
     .stderr(Stdio::null())
     .stdin(Stdio::piped())
     .stdout(Stdio::piped())
     .spawn()?;
-  let (stdin, stdout) = (child.stdin.take(), child.stdout.take());
-  let (script, (sender, receiver)) = (script.to_owned(), mpsc::channel());
-  std::thread::spawn(move || {
-    // A shell that ends early closes this, and then the output is cut off too.
-    let _ = stdin.map(|mut stdin| stdin.write_all(script.as_bytes()));
-  });
+  let stdout = child.stdout.take();
+  if cfg!(windows) || script.is_empty() {
+    let (stdin, script) = (child.stdin.take(), script.to_owned());
+    std::thread::spawn(move || {
+      // A shell that ends early closes this, and then the output is cut off too.
+      let _ = stdin.map(|mut stdin| stdin.write_all(script.as_bytes()));
+    });
+  }
+  let (sender, receiver) = mpsc::channel();
   std::thread::spawn(move || {
     let mut bytes = Vec::new();
     let result = stdout.map_or(Ok(0), |stdout| stdout.take(OUTPUT_LIMIT + 1).read_to_end(&mut bytes));
@@ -215,7 +231,7 @@ fn command() -> (Command, &'static str) {
   {
     use std::os::unix::process::CommandExt;
     let mut command = Command::new("sh");
-    command.arg("-s").process_group(0);
+    command.process_group(0);
     (command, SCRIPT)
   }
 }
@@ -262,6 +278,26 @@ mod tests {
       drop(look);
       // The output ends with the last program that has it.
       assert_eq!(output.recv_timeout(LONG).unwrap().unwrap(), b"");
+    }
+  }
+
+  #[cfg(unix)]
+  mod start {
+    use super::*;
+    use crate::pipe::{LONG, Pipe};
+
+    #[test]
+    fn it_ends_a_look_when_mako_ends() {
+      let (begun, hold) = (Pipe::new(), Pipe::new());
+      let script = format!("cat {0} & echo >{1}; cat {0}", hold.path(), begun.path());
+      let (mut child, output) = super::super::start(command().0, &script).unwrap();
+      begun.wait();
+      // The system closes this too, however Mako ends.
+      drop(child.stdin.take());
+      let result = output.recv_timeout(LONG);
+      super::super::end(&mut child);
+      // The output ends with the last program that has it.
+      assert_eq!(result.unwrap().unwrap(), b"");
     }
   }
 
@@ -373,6 +409,37 @@ mod tests {
       let script = format!("cat {}", hold.path());
       let error = super::super::output((command().0, &script), Duration::from_millis(1)).unwrap_err();
       assert!(matches!(error, Error::Slow), "{error}");
+    }
+
+    #[test]
+    fn it_ends_each_program_that_hangs_and_says_so() {
+      let (folder, hold) = (tempfile::tempdir().unwrap(), Pipe::new());
+      for name in ["diskutil", "flatpak", "netstat", "nvidia-smi", "system_profiler"] {
+        write_program(folder.path(), name, &format!("exec cat {}", hold.path()));
+      }
+      let script = ["limit 50 ", "limit 25 ", "limit 15 "]
+        .iter()
+        .fold(SCRIPT.to_owned(), |script, limit| script.replace(limit, "limit 1 "));
+      let look = |parts: &str| look_on_linux(with_programs(folder.path()), &script, parts);
+      let late = || "it did not answer in time".to_owned();
+      // A program that is left would hold the output, and the look would not end.
+      let inventory = look(
+        "run computer darwin_computer; run disks darwin_disks; run gpus darwin_gpus; run ports darwin_ports; \
+         run flatpak linux_flatpak",
+      );
+      let facts = inventory.facts();
+      assert_eq!(facts.computer(), &Part::Failed(late()));
+      assert_eq!(facts.disks(), &Part::Failed(late()));
+      assert_eq!(facts.gpus(), &Part::Failed(late()));
+      assert_eq!(inventory.ports(), &Part::Failed(late()));
+      let flatpak = inventory.software().iter().find(|source| source.name() == "Flatpak");
+      assert_eq!(flatpak.unwrap().items(), &Part::Failed(late()));
+      let inventory = look("has() { [ \"$1\" = nvidia-smi ]; }; run gpus linux_gpus");
+      assert_eq!(inventory.facts().gpus(), &Part::Failed(late()));
+      // Without `lsof`, no port has the name of its program.
+      write_program(folder.path(), "netstat", "");
+      write_program(folder.path(), "lsof", &format!("exec cat {}", hold.path()));
+      assert_eq!(look("run ports darwin_ports").ports(), &Part::Failed(late()));
     }
 
     #[test]

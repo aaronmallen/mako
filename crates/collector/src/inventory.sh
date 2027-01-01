@@ -7,7 +7,7 @@ exec 3>&1
 has() { command -v "$1" >/dev/null 2>&1; }
 
 # Ends a command after so many seconds. It ends a program, but not what a function here has started, so a function that
-# calls a program that may hang needs another limit inside.
+# calls a program that may hang needs another limit inside, which together take less than the 60 seconds of `run`.
 limit() {
   patience=$1
   shift
@@ -145,7 +145,8 @@ linux_gpus() {
   if has lspci; then
     lspci -mm | grep -E '"(VGA compatible|3D|Display) controller"' || return 0
   elif has nvidia-smi; then
-    nvidia-smi --query-gpu=name --format=csv,noheader | sed 's/^/name /'
+    names=$(limit 50 nvidia-smi --query-gpu=name --format=csv,noheader) || return
+    printf '%s\n' "$names" | sed -n 's/^./name &/p'
   else
     for device in /sys/class/drm/card[0-9] /sys/class/drm/card[0-9][0-9]; do
       [ ! -r "$device/device/vendor" ] ||
@@ -218,7 +219,7 @@ linux_apk() {
 linux_flatpak() {
   for kind in app runtime; do
     # A pipe would hide that this failed, and then every package would look removed.
-    rows=$(flatpak list "--$kind" --columns=name,version,branch) || return
+    rows=$(limit 25 flatpak list "--$kind" --columns=name,version,branch) || return
     printf '%s\n' "$rows" | sed -n "s/^./$kind|&/p"
   done
 }
@@ -321,22 +322,31 @@ darwin_brew() {
   done
 }
 
-darwin_computer() { system_profiler SPHardwareDataType | grep -E '^ *Model (Name|Identifier):'; }
+darwin_computer() {
+  rows=$(limit 50 system_profiler SPHardwareDataType) || return
+  printf '%s\n' "$rows" | grep -E '^ *Model (Name|Identifier):'
+}
 
 # The rest of this output holds the IDs of volumes.
 darwin_disks() {
-  diskutil info -all | grep -E '^\*|^ *(Device / Media Name|Disk Size|Protocol|Virtual|Whole):'
+  rows=$(limit 50 diskutil info -all) || return
+  printf '%s\n' "$rows" | grep -E '^\*|^ *(Device / Media Name|Disk Size|Protocol|Virtual|Whole):'
 }
 
-darwin_gpus() { system_profiler SPDisplaysDataType | grep -E '^ *Chipset Model:|^$'; }
+darwin_gpus() {
+  rows=$(limit 50 system_profiler SPDisplaysDataType) || return
+  printf '%s\n' "$rows" | grep -E '^ *Chipset Model:|^$'
+}
 
 # `netstat` lists every port, but may hide them all from a program that Apple did not sign. `lsof` lists the ports of
 # this user and names their programs.
 darwin_ports() {
-  netstat -anl -f inet || return
-  netstat -anl -f inet6 || return
+  limit 15 netstat -anl -f inet || return
+  limit 15 netstat -anl -f inet6 || return
   echo "range $(sysctl -n net.inet.ip.portrange.hifirst) $(sysctl -n net.inet.ip.portrange.hilast)"
-  lsof +c 0 -nP -iTCP -sTCP:LISTEN -iUDP -FcPnt 2>/dev/null | sed 's/^/lsof /'
+  # It also fails when it finds nothing.
+  rows=$(limit 15 lsof +c 0 -nP -iTCP -sTCP:LISTEN -iUDP -FcPnt 2>/dev/null) || [ "$?" != 143 ] || return 143
+  printf '%s\n' "$rows" | sed -n 's/^./lsof &/p'
 }
 
 darwin_route() { route -n get default | grep '^ *interface:'; }

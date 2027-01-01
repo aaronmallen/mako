@@ -62,6 +62,8 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
 - `mako-agent approvals` no longer counts an approval that you took back while the agent could not save that.
 - When SSH to a host fails, Mako shows why also if the host greets you in an encoding other than UTF-8. It showed only
   "connection closed".
+- When a program such as `diskutil` or `flatpak` hangs, the docs of a host lose only the part that needs it, and Mako or
+  its agent ends that program. All of the look failed before, and the program could stay behind.
 
 ### Security
 
