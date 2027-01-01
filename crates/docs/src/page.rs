@@ -1023,6 +1023,23 @@ mod tests {
     }
 
     #[test]
+    fn it_edits_a_comment_that_somebody_moved_below_another_entry() {
+      let (id, words) = (format!("{AGENT}-6"), "Needed for the new tunnel.");
+      let start = sample().find("> Comment: ").unwrap();
+      let end = start + sample()[start..].find("-->\n").unwrap() + "-->\n".len();
+      let comment = &sample()[start..end];
+      for ending in ["\n", "\r\n"] {
+        let text = format!("{}\n{comment}", sample().replacen(comment, "", 1)).replace('\n', ending);
+        let items = short(&text);
+        assert_eq!(items.len(), short(sample()).len());
+        let on: Vec<_> = items.iter().filter(|item| item.contains(words)).collect();
+        assert_eq!(on, [&format!("27 {id} > {words}")]);
+        let (after, _) = apply(&text, &comment_place(&text, &id), Some(words), Some("For the lab"));
+        assert_eq!(after, text.replace(words, "For the lab"));
+      }
+    }
+
+    #[test]
     fn it_guards_the_marks_of_the_file() {
       let place = yours_place("2026-12-27", "");
       let (after, noted) = apply(sample(), &place, None, Some(TRICKS));
