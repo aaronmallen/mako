@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use mako_model::{Interface, Volume};
 
 pub fn interfaces(all: Vec<Interface>) -> Vec<Interface> {
@@ -37,17 +39,11 @@ pub fn is_storage(filesystem: &str, mount: &str) -> bool {
 
 pub fn volumes(mut all: Vec<Volume>) -> Vec<Volume> {
   all.retain(|volume| volume.total() > 0);
-  all.sort_by_key(|volume| (volume.name().len(), volume.name().clone()));
-  let mut kept: Vec<Volume> = Vec::new();
-  for volume in all {
-    if !kept
-      .iter()
-      .any(|other| other.total() == volume.total() && other.used() == volume.used())
-    {
-      kept.push(volume);
-    }
-  }
-  kept
+  all.sort_by(|left, right| (left.name().len(), left.name()).cmp(&(right.name().len(), right.name())));
+  // One filesystem can have many mounts, and the shortest name is the one that people know.
+  let mut seen = HashSet::new();
+  all.retain(|volume| seen.insert((volume.total(), volume.used())));
+  all
 }
 
 fn is_loopback(name: &str) -> bool {
@@ -162,8 +158,19 @@ mod tests {
         Volume::new("/home", 40, 100),
         Volume::new("/", 40, 100),
         Volume::new("/media", 10, 900),
+        Volume::new("/empty", 0, 0),
+        Volume::new("/b", 10, 100),
+        Volume::new("/a", 40, 900),
       ]);
-      assert_eq!(kept, [Volume::new("/", 40, 100), Volume::new("/media", 10, 900)]);
+      assert_eq!(
+        kept,
+        [
+          Volume::new("/", 40, 100),
+          Volume::new("/a", 40, 900),
+          Volume::new("/b", 10, 100),
+          Volume::new("/media", 10, 900),
+        ]
+      );
     }
   }
 }
