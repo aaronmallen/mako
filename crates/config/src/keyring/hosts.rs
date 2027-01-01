@@ -148,8 +148,9 @@ fn write(entries: &impl Entries, keys: &Keys) -> Result<(), Error> {
 mod tests {
   use std::{
     sync::{
-      Arc,
+      Arc, TryLockError,
       atomic::{AtomicBool, Ordering},
+      mpsc::{Receiver, Sender, channel},
     },
     time::Duration,
   };
@@ -160,10 +161,10 @@ mod tests {
   #[derive(Default)]
   struct Memory {
     entries: Mutex<BTreeMap<String, String>>,
+    /// Tells a test that the first thread is at the old entry of a host, and holds it there until the test lets it go on.
+    gate: Mutex<Option<(Sender<()>, Receiver<()>)>>,
     /// Whether the shared entry takes no write.
     is_full: AtomicBool,
-    /// How long it takes to give or remove the old entry of a host, so that two threads meet there.
-    pause: Duration,
     reads: Mutex<BTreeMap<String, usize>>,
   }
 
@@ -190,9 +191,17 @@ mod tests {
       serde_json::from_str(&self.entry(NAME).unwrap()).unwrap()
     }
 
+    /// Stops at the gate with the old entry of a host. Nobody may come to one without the turn.
     fn wait(&self, name: &str) {
-      if name != NAME {
-        std::thread::sleep(self.pause);
+      if name == NAME {
+        return;
+      }
+      // Taken first, so that a thread that fails here closes its channel and the test ends at once.
+      let gate = self.gate.lock().unwrap().take();
+      assert!(is_taken(), "{name} is open to another thread");
+      if let Some((arrived, release)) = gate {
+        arrived.send(()).unwrap();
+        release.recv().unwrap();
       }
     }
   }
@@ -220,6 +229,11 @@ mod tests {
     }
   }
 
+  /// Whether a thread has the turn.
+  fn is_taken() -> bool {
+    matches!(TURN.try_lock(), Err(TryLockError::WouldBlock))
+  }
+
   fn keys(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
     pairs
       .iter()
@@ -236,6 +250,9 @@ mod tests {
 
     use super::*;
 
+    /// Only ends a test that hangs.
+    const PATIENCE: Duration = Duration::from_secs(60);
+
     fn delete_nas(entries: &Memory) {
       delete(entries, None, "nas nas.lan").unwrap();
     }
@@ -245,44 +262,38 @@ mod tests {
     }
 
     /// Runs both at once, the second when the first is at the old entry, and gives the keyring they leave.
-    fn race(
-      entries: Memory,
-      first: fn(&Memory),
-      is_there: impl Fn(&Memory) -> bool,
-      second: fn(&Memory),
-    ) -> Arc<Memory> {
+    fn race(entries: Memory, first: fn(&Memory), second: fn(&Memory)) -> Arc<Memory> {
+      let ((arrived, arrival), (go_on, release)) = (channel(), channel());
       let entries = Arc::new(Memory {
-        pause: Duration::from_millis(100),
+        gate: Mutex::new(Some((arrived, release))),
         ..entries
       });
-      let thread = {
+      let run = |act: fn(&Memory)| {
         let entries = entries.clone();
-        std::thread::spawn(move || first(&entries))
+        std::thread::spawn(move || act(&entries))
       };
-      while !is_there(&entries) {
-        std::thread::yield_now();
-      }
-      second(&entries);
-      thread.join().unwrap();
+      let first = run(first);
+      arrival.recv_timeout(PATIENCE).unwrap();
+      let second = run(second);
+      // So the second cannot change anything until the first is done.
+      assert!(is_taken());
+      go_on.send(()).unwrap();
+      first.join().unwrap();
+      second.join().unwrap();
       entries
     }
 
     #[test]
     fn it_keeps_the_key_deleted_when_a_read_comes_first() {
       let entries = Memory::holding(&[("nas nas.lan", "1-key")]);
-      let entries = race(
-        entries,
-        load_nas,
-        |entries| entries.reads("nas nas.lan") > 0,
-        delete_nas,
-      );
+      let entries = race(entries, load_nas, delete_nas);
       assert_eq!(load_text(&entries, "nas nas.lan"), None);
     }
 
     #[test]
     fn it_keeps_the_key_deleted_when_a_read_comes_in_between() {
       let entries = Memory::holding(&[(NAME, r#"{"nas nas.lan":"1-key"}"#), ("nas nas.lan", "1-key")]);
-      let entries = race(entries, delete_nas, |entries| entries.shared().is_empty(), load_nas);
+      let entries = race(entries, delete_nas, load_nas);
       assert_eq!(load_text(&entries, "nas nas.lan"), None);
     }
 
