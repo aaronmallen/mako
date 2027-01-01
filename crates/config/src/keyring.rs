@@ -271,8 +271,9 @@ fn retried<T>(call: impl Fn() -> ::keyring::Result<T>, reconnect: impl FnOnce() 
 #[cfg(test)]
 mod tests {
   use std::sync::{
-    Arc,
+    Arc, TryLockError,
     atomic::{AtomicUsize, Ordering},
+    mpsc::{Receiver, Sender, channel},
   };
 
   use super::*;
@@ -280,6 +281,8 @@ mod tests {
   /// Holds the key of this Mako alone, and counts the reads of it.
   #[derive(Default)]
   struct Counting {
+    /// Tells a test that the first read has begun, and holds it until the test lets it go on.
+    gate: Mutex<Option<(Sender<()>, Receiver<()>)>>,
     key: Mutex<Option<String>>,
     reads: AtomicUsize,
   }
@@ -295,8 +298,11 @@ mod tests {
 
     fn load_key(&self) -> Result<Option<Zeroizing<String>>, Error> {
       self.reads.fetch_add(1, Ordering::SeqCst);
-      // A slow keyring, so that reads overlap.
-      std::thread::sleep(Duration::from_millis(20));
+      let gate = self.gate.lock().unwrap().take();
+      if let Some((arrived, release)) = gate {
+        arrived.send(()).unwrap();
+        release.recv().unwrap();
+      }
       Ok(self.key.lock().unwrap().clone().map(Zeroizing::new))
     }
 
@@ -326,10 +332,13 @@ mod tests {
 
       use super::*;
 
+      /// Only ends a test that hangs.
+      const PATIENCE: Duration = Duration::from_secs(60);
+
       #[test]
       fn it_reads_again_after_a_save_after_nothing_and_after_its_time() {
         let counting = Arc::new(Counting::default());
-        let keyring = Remembering::new(counting.clone(), Duration::from_millis(300));
+        let mut keyring = Remembering::new(counting.clone(), Duration::MAX);
         assert_eq!(key(&keyring), None);
         assert_eq!(key(&keyring), None);
         assert_eq!(counting.reads.load(Ordering::SeqCst), 2);
@@ -342,22 +351,30 @@ mod tests {
         *counting.key.lock().unwrap() = Some("zq-other".into());
         assert_eq!(key(&keyring).as_deref(), Some("zq-new"));
         assert_eq!(counting.reads.load(Ordering::SeqCst), 4);
-        std::thread::sleep(Duration::from_millis(400));
+        keyring.time = Duration::ZERO;
         assert_eq!(key(&keyring).as_deref(), Some("zq-other"));
       }
 
       #[test]
       fn it_reads_the_key_once_for_hosts_that_ask_at_once() {
-        let counting = Arc::new(Counting::default());
-        *counting.key.lock().unwrap() = Some("zq-key".into());
-        let keyring = Arc::new(Remembering::new(counting.clone(), Duration::from_secs(600)));
-        let threads: Vec<_> = (0..6)
-          .map(|_| {
-            let keyring = keyring.clone();
-            std::thread::spawn(move || key(&*keyring))
-          })
-          .collect();
-        for thread in threads {
+        let ((arrived, arrival), (go_on, release)) = (channel(), channel());
+        let counting = Arc::new(Counting {
+          gate: Mutex::new(Some((arrived, release))),
+          key: Mutex::new(Some("zq-key".into())),
+          ..Counting::default()
+        });
+        let keyring = Arc::new(Remembering::new(counting.clone(), Duration::MAX));
+        let ask = || {
+          let keyring = keyring.clone();
+          std::thread::spawn(move || key(&*keyring))
+        };
+        let first = ask();
+        arrival.recv_timeout(PATIENCE).unwrap();
+        // The others need this lock too, so they wait until the first one has the key.
+        assert!(matches!(keyring.kept.try_lock(), Err(TryLockError::WouldBlock)));
+        let others = [ask(), ask()];
+        go_on.send(()).unwrap();
+        for thread in others.into_iter().chain([first]) {
           assert_eq!(thread.join().unwrap().as_deref(), Some("zq-key"));
         }
         assert_eq!(counting.reads.load(Ordering::SeqCst), 1);
