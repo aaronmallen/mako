@@ -78,25 +78,13 @@ pub fn marked(button: Stateful<Div>, palette: &Palette) -> Stateful<Div> {
 /// it has the keyboard.
 pub(super) fn pressed(id: impl Into<ElementId>, label: impl Into<SharedString>, palette: &Palette) -> Stateful<Div> {
   let ring = palette.strong;
-  div()
-    .id(id)
+  shaped(div().id(id))
     .aria_label(label)
-    .border_2()
     .cursor_pointer()
-    .flex()
-    .flex_none()
     .focus_visible(move |style| style.border_color(ring))
-    .font_weight(FontWeight::SEMIBOLD)
-    .gap(ui::gap::WORD)
-    .h(scaled(44.0))
-    .items_center()
-    .justify_center()
-    .min_h(px(44.0))
     .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
     .role(Role::Button)
     .tab_index(0)
-    .text_size(ui::text::BUTTON)
-    .whitespace_nowrap()
 }
 
 /// The ring on a strong fill. A line in the color of the text parts the two, since they can be nearly as bright.
@@ -108,6 +96,11 @@ pub(super) fn ring_on(style: StyleRefinement, ring: Rgba, ink: Rgba) -> StyleRef
     offset: point(px(0.0), px(0.0)),
     spread_radius: px(4.0),
   }])
+}
+
+/// The empty room of a button with this name, for one that comes and goes and must move nothing.
+pub fn room(name: impl Into<SharedString>) -> Div {
+  shaped(div()).child(name.into()).invisible().px(px(14.0))
 }
 
 /// A round button for one icon or one sign.
@@ -129,4 +122,20 @@ pub fn toggle_button(
 
 pub const fn toggled(on: bool) -> Toggled {
   if on { Toggled::True } else { Toggled::False }
+}
+
+/// The size of a button and of its name.
+fn shaped<T: Styled>(part: T) -> T {
+  part
+    .border_2()
+    .flex()
+    .flex_none()
+    .font_weight(FontWeight::SEMIBOLD)
+    .gap(ui::gap::WORD)
+    .h(scaled(44.0))
+    .items_center()
+    .justify_center()
+    .min_h(px(44.0))
+    .text_size(ui::text::BUTTON)
+    .whitespace_nowrap()
 }

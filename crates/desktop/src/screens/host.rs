@@ -379,6 +379,10 @@ impl Mako {
           .items_center()
           .gap(ui::gap::WORD)
           .child(self.docs_switch(cx))
+          .when(self.host_screen.layout.is_none(), |row| {
+            // The button keeps its room, so that it moves no panel when it comes.
+            row.child(ui::room("Reset layout").px(px(12.0)).text_size(palette.text_size(18.0)))
+          })
           .when(self.host_screen.layout.is_some(), |row| {
             let hint = format!("Puts the panels of {name} back in the order and the sizes Mako starts with");
             row.child(

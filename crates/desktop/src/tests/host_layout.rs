@@ -534,6 +534,26 @@ fn it_lays_out_unarranged_panels_in_pairs_and_tasks_alone() {
 }
 
 #[test]
+fn it_moves_no_panel_when_reset_layout_comes_or_goes() {
+  let snapshot = hosts()[0].snapshot().clone().unwrap();
+  for length in [6, 11, 16, 24, 40, 60] {
+    let name = "n".repeat(length);
+    let [with, without] = [THREE, ""].map(|layout| {
+      let source = format!("[[hosts]]\nname = '{name}'\nsource = 'ssh'\naddress = '127.0.0.1:1'\n{layout}");
+      let state = host(&name, SourceType::Ssh, Gem::Blue, 38.0, &snapshot);
+      let mut stage = Stage::with_themes(&source, &[], vec![state]);
+      stage.open(Screen::Host(name.clone()));
+      [1360.0, 1200.0, 1000.0, 800.0, 560.0].map(|width| {
+        stage.resize(width, 1400.0);
+        assert_eq!(stage.shows("reset-host-layout"), !layout.is_empty());
+        stage.area("panel-Cpu").top()
+      })
+    });
+    assert_eq!(with, without, "{length}");
+  }
+}
+
+#[test]
 fn it_opens_tabs_by_keyboard_and_returns_focus_when_the_bar_goes() {
   let page_has_focus = |stage: &mut Stage| {
     let handle = stage.read(|mako| mako.focus.clone());

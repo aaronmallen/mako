@@ -53,6 +53,7 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
 
 ### Fixed
 
+- The panels of a host no longer move down when "Reset layout" appears after you first drag or resize one.
 - Mako's window no longer stops while a slow or stuck share holds up your answer to "Keep mine" or "Take the file's" in
   the notes and the change logs.
 - The live readings of a TrueNAS host no longer wait for its apps and containers. When TrueNAS was slow to answer about
