@@ -447,6 +447,7 @@ mod tests {
     const ORDER: &str = r#"{"type":"update"}"#;
 
     struct Agent {
+      _running: Running,
       address: SocketAddr,
       approvals: Approvals,
       certificate: Vec<u8>,
@@ -478,7 +479,8 @@ mod tests {
       ) -> Self {
         let (tell, told) = std::sync::mpsc::channel();
         let (end, serving) = oneshot::channel();
-        std::thread::spawn(move || {
+        let (stop, stopped) = oneshot::channel::<()>();
+        let thread = std::thread::spawn(move || {
           let runtime = tokio::runtime::Runtime::new().unwrap();
           let program = runtime.block_on(async {
             let folder = tempfile::tempdir().unwrap();
@@ -519,12 +521,17 @@ mod tests {
               .unwrap();
             let orders = Orders::new(answer);
             let end = update::watch(updater, &orders);
-            serve(listener, &identity, &samples, looks.as_ref(), &orders, &requests, end)
-              .await
-              .unwrap()
+            tokio::select! {
+              program = serve(listener, &identity, &samples, looks.as_ref(), &orders, &requests, end) => {
+                Some(program.unwrap())
+              }
+              _ = stopped => None,
+            }
           });
           runtime.shutdown_background();
-          let _ = end.send(program);
+          if let Some(program) = program {
+            let _ = end.send(program);
+          }
         });
         let (address, approvals, requests, certificate, samples, token, looks) = told.recv().unwrap();
         Self {
@@ -534,6 +541,7 @@ mod tests {
           looks,
           requests,
           samples,
+          _running: Running(Some((stop, thread))),
           serving,
           token,
         }
@@ -622,6 +630,7 @@ mod tests {
           looks: None,
           requests: requests.clone(),
           samples: samples.clone(),
+          _running: Running(None),
           serving: oneshot::channel().1,
           token: identity.token(),
         };
@@ -726,6 +735,18 @@ mod tests {
       fn look(&mut self, at: i64, version: &str) {
         self.log.push(at, host(version)).unwrap();
         self.latest.send_replace(Latest::of(&self.log));
+      }
+    }
+
+    /// The thread of an agent that has one of its own. The agent ends when the test drops this.
+    struct Running(Option<(oneshot::Sender<()>, std::thread::JoinHandle<()>)>);
+
+    impl Drop for Running {
+      fn drop(&mut self) {
+        if let Some((stop, thread)) = self.0.take() {
+          drop(stop);
+          let _ = thread.join();
+        }
       }
     }
 
@@ -2646,6 +2667,15 @@ mod tests {
       assert!(!slow.is_finished() && !fast.is_finished());
       assert_eq!(of_slow.borrow().1, 0);
       assert!(of_fast.borrow().1 > 0);
+    }
+
+    #[test]
+    fn it_ends_with_its_test() {
+      let agent = Agent::start();
+      let address = agent.address;
+      assert!(std::net::TcpStream::connect(address).is_ok());
+      drop(agent);
+      assert!(std::net::TcpStream::connect(address).is_err());
     }
 
     #[tokio::test]
