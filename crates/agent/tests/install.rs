@@ -13,6 +13,7 @@ use std::{
 };
 
 use mako_config::SourceType;
+use mako_files::rights;
 use mako_model::{Key, Target, UpdateOrders};
 use mako_sources::{ApprovalRequest, Cancel, Event, MOST_EVENTS, Source};
 use pretty_assertions::assert_eq;
@@ -352,11 +353,17 @@ fn approve_command(said: &str) -> Option<&str> {
 /// Finds a port that stays free while the agent stops and starts. Systems give the ports from 32768 on to whoever asks
 /// for any, so one from there can be gone before the next start. Each test locks the one it takes.
 fn take_port() -> (u16, fs::File) {
-  let folder = std::env::temp_dir().join("mako-test-ports");
-  fs::create_dir_all(&folder).unwrap();
+  // Every user of the computer can write to the folder for temporary files. One of them could have put a folder of this
+  // name there, with links in it that lead to files of this user.
+  let user = rustix::process::geteuid().as_raw();
+  let folder = std::env::temp_dir().join(format!("mako-test-ports-{user}"));
+  rights::create_folder(&folder).unwrap();
+  rights::check_own(&folder).unwrap();
   let is_free = |port| TcpListener::bind(("127.0.0.1", port)).is_ok();
   let mut ports = (20_000..30_000).filter_map(|port| {
-    let lock = fs::File::create(folder.join(port.to_string())).unwrap();
+    let mut options = fs::OpenOptions::new();
+    let lock = options.create(true).truncate(false).write(true);
+    let lock = lock.open(folder.join(port.to_string())).unwrap();
     (lock.try_lock().is_ok() && is_free(port)).then_some((port, lock))
   });
   ports.next().expect("one of these ports is free")
