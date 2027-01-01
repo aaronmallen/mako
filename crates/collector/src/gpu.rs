@@ -8,17 +8,17 @@ pub const NVIDIA_QUERY: [&str; 2] = [
 
 pub const SCRIPT: &str = include_str!("gpu.sh");
 
+/// Whether the program that reads them was ended before it was done, so that a list without them says nothing.
+pub fn is_late(lines: &[&str]) -> bool {
+  lines.contains(&"nvidia @@ late") || lines.contains(&"apple @@ late")
+}
+
 pub(crate) fn number_after(line: &str, key: &str) -> Option<f64> {
   let rest = &line[line.find(key)? + key.len()..];
   let end = rest
     .find(|character: char| !character.is_ascii_digit() && character != '.')
     .unwrap_or(rest.len());
   rest[..end].parse().ok()
-}
-
-/// Whether the program that reads them was ended before it was done, so that a list without them says nothing.
-pub fn is_late(lines: &[&str]) -> bool {
-  lines.contains(&"nvidia @@ late") || lines.contains(&"apple @@ late")
 }
 
 pub fn nvidia(line: &str) -> Option<Gpu> {

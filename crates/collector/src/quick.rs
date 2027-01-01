@@ -22,97 +22,6 @@ const DISK_RETRY: Duration = Duration::from_secs(1);
 /// Held while a thread lists the disks. When a disk hangs, no more than one thread hangs with it.
 static LISTING: Mutex<()> = Mutex::new(());
 
-/// Reads the numbers that the system has at hand. It starts no program, and leaves all that touches a mounted disk to a
-/// thread that it does not wait for.
-pub struct Quick {
-  /// Absent until the first list of the disks has come.
-  drives: Option<Vec<Drive>>,
-  lap: Lap,
-  lists: Lists<Vec<Disk>>,
-  networks: Networks,
-  systems: Vec<System>,
-  turns: Turns,
-}
-
-impl Quick {
-  /// Makes a reader for one reading in each `step`.
-  pub fn new(step: Duration) -> Result<Self, sysinfo::Error> {
-    Self::with_list(step, list_disks)
-  }
-
-  fn with_list(step: Duration, list: impl Fn() -> Option<Vec<Disk>> + Send + 'static) -> Result<Self, sysinfo::Error> {
-    let turns = Turns::new(step, Instant::now());
-    let mut systems = Vec::with_capacity(turns.used.len());
-    for _ in &turns.used {
-      let mut system = System::new()?;
-      system.refresh_cpu_specifics(CpuRefreshKind::nothing().with_usage());
-      systems.push(system);
-    }
-    // `sysinfo` counts from the refresh of each.
-    let turns = Turns::new(step, Instant::now());
-    let networks = Networks::new_with_refreshed_list()?;
-    Ok(Self {
-      drives: None,
-      lap: Lap(Instant::now()),
-      lists: Lists::start(DISK_REST, list),
-      networks,
-      systems,
-      turns,
-    })
-  }
-
-  /// Reads the quick numbers and puts in the newest of the others: `gpus`, and from `slow` the tasks, the volumes and
-  /// the temperature. One that has not come yet is `None`. A call less than a step after the last one waits for the
-  /// rest of it.
-  pub fn snapshot(&mut self, gpus: Option<Vec<Gpu>>, slow: Option<&Snapshot>) -> Snapshot {
-    let (turn, wait) = self.turns.next(Instant::now());
-    std::thread::sleep(wait);
-    let system = &mut self.systems[turn];
-    system.refresh_cpu_specifics(CpuRefreshKind::nothing().with_usage());
-    // Not before the refresh: `sysinfo` counts from its own start of it, and must not find the next one too early.
-    self.turns.used(turn, Instant::now());
-    system.refresh_memory_specifics(MemoryRefreshKind::everything());
-    let cores: Vec<f64> = system.cpus().iter().map(|cpu| cpu.usage().into()).collect();
-    let snapshot = Snapshot::default()
-      .with_core_count(cores.len())
-      .with_cpu(f64::from(system.global_cpu_usage()).clamp(0.0, 100.0))
-      .with_cores(cores)
-      .with_load(local::load())
-      .with_memory(local::memory(system))
-      .with_uptime(System::uptime().unwrap_or_default());
-
-    let elapsed = self.lap.take(Instant::now());
-    self.networks.refresh(true);
-    let (read, write) = self.disk_rates(elapsed).unzip();
-    let snapshot = snapshot
-      .with_at(mako_model::now())
-      .with_disk_read(read)
-      .with_disk_write(write)
-      .with_gpus_pending(gpus.is_none())
-      .with_gpus(gpus.unwrap_or_default())
-      .with_interfaces(local::interfaces(&self.networks, elapsed));
-    with_slow(snapshot, slow)
-  }
-
-  /// Waits until the next reading may start.
-  pub fn wait(&self) {
-    std::thread::sleep(self.turns.next(Instant::now()).1);
-  }
-
-  fn disk_rates(&mut self, elapsed: f64) -> Option<(f64, f64)> {
-    let rates = self.drives.as_mut().map(|drives| {
-      drives.iter_mut().map(Drive::moved).fold((0.0, 0.0), |sum, moved| {
-        (sum.0 + moved.0 as f64 / elapsed, sum.1 + moved.1 as f64 / elapsed)
-      })
-    });
-    // A new disk counts from here on.
-    if let Some(list) = self.lists.take() {
-      self.drives = Some(Drive::follow(self.drives.take().unwrap_or_default(), list));
-    }
-    rates
-  }
-}
-
 /// A thread that lists the disks now and then. To list them touches each, and one can hang.
 struct Lists<T> {
   /// Holds nothing once a reading has taken it.
@@ -209,6 +118,97 @@ impl Lap {
     let elapsed = now.saturating_duration_since(self.0).as_secs_f64().max(0.001);
     self.0 = now;
     elapsed
+  }
+}
+
+/// Reads the numbers that the system has at hand. It starts no program, and leaves all that touches a mounted disk to a
+/// thread that it does not wait for.
+pub struct Quick {
+  /// Absent until the first list of the disks has come.
+  drives: Option<Vec<Drive>>,
+  lap: Lap,
+  lists: Lists<Vec<Disk>>,
+  networks: Networks,
+  systems: Vec<System>,
+  turns: Turns,
+}
+
+impl Quick {
+  /// Makes a reader for one reading in each `step`.
+  pub fn new(step: Duration) -> Result<Self, sysinfo::Error> {
+    Self::with_list(step, list_disks)
+  }
+
+  fn with_list(step: Duration, list: impl Fn() -> Option<Vec<Disk>> + Send + 'static) -> Result<Self, sysinfo::Error> {
+    let turns = Turns::new(step, Instant::now());
+    let mut systems = Vec::with_capacity(turns.used.len());
+    for _ in &turns.used {
+      let mut system = System::new()?;
+      system.refresh_cpu_specifics(CpuRefreshKind::nothing().with_usage());
+      systems.push(system);
+    }
+    // `sysinfo` counts from the refresh of each.
+    let turns = Turns::new(step, Instant::now());
+    let networks = Networks::new_with_refreshed_list()?;
+    Ok(Self {
+      drives: None,
+      lap: Lap(Instant::now()),
+      lists: Lists::start(DISK_REST, list),
+      networks,
+      systems,
+      turns,
+    })
+  }
+
+  /// Reads the quick numbers and puts in the newest of the others: `gpus`, and from `slow` the tasks, the volumes and
+  /// the temperature. One that has not come yet is `None`. A call less than a step after the last one waits for the
+  /// rest of it.
+  pub fn snapshot(&mut self, gpus: Option<Vec<Gpu>>, slow: Option<&Snapshot>) -> Snapshot {
+    let (turn, wait) = self.turns.next(Instant::now());
+    std::thread::sleep(wait);
+    let system = &mut self.systems[turn];
+    system.refresh_cpu_specifics(CpuRefreshKind::nothing().with_usage());
+    // Not before the refresh: `sysinfo` counts from its own start of it, and must not find the next one too early.
+    self.turns.used(turn, Instant::now());
+    system.refresh_memory_specifics(MemoryRefreshKind::everything());
+    let cores: Vec<f64> = system.cpus().iter().map(|cpu| cpu.usage().into()).collect();
+    let snapshot = Snapshot::default()
+      .with_core_count(cores.len())
+      .with_cpu(f64::from(system.global_cpu_usage()).clamp(0.0, 100.0))
+      .with_cores(cores)
+      .with_load(local::load())
+      .with_memory(local::memory(system))
+      .with_uptime(System::uptime().unwrap_or_default());
+
+    let elapsed = self.lap.take(Instant::now());
+    self.networks.refresh(true);
+    let (read, write) = self.disk_rates(elapsed).unzip();
+    let snapshot = snapshot
+      .with_at(mako_model::now())
+      .with_disk_read(read)
+      .with_disk_write(write)
+      .with_gpus_pending(gpus.is_none())
+      .with_gpus(gpus.unwrap_or_default())
+      .with_interfaces(local::interfaces(&self.networks, elapsed));
+    with_slow(snapshot, slow)
+  }
+
+  /// Waits until the next reading may start.
+  pub fn wait(&self) {
+    std::thread::sleep(self.turns.next(Instant::now()).1);
+  }
+
+  fn disk_rates(&mut self, elapsed: f64) -> Option<(f64, f64)> {
+    let rates = self.drives.as_mut().map(|drives| {
+      drives.iter_mut().map(Drive::moved).fold((0.0, 0.0), |sum, moved| {
+        (sum.0 + moved.0 as f64 / elapsed, sum.1 + moved.1 as f64 / elapsed)
+      })
+    });
+    // A new disk counts from here on.
+    if let Some(list) = self.lists.take() {
+      self.drives = Some(Drive::follow(self.drives.take().unwrap_or_default(), list));
+    }
+    rates
   }
 }
 

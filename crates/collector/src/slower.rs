@@ -17,55 +17,6 @@ const EARLY: Duration = Duration::from_millis(20);
 /// How long a thread may read before another takes its place. A program is ended before that, after `GPU_PATIENCE`.
 const HANG: Duration = Duration::from_secs(32);
 
-type Read<T> = Box<dyn FnMut(&AtomicBool) -> Option<T>>;
-
-/// Reads what is too slow for `Quick`, on a thread for each of two groups, so that neither waits for the other: the GPUs,
-/// and all that a full reading has beside them. No call waits for a reading.
-pub struct Slower {
-  gpus: Group<Vec<Gpu>>,
-  slow: Group<Snapshot>,
-}
-
-impl Slower {
-  /// The process list costs the most, so a caller that reads none can leave it out.
-  pub fn new(has_processes: bool) -> Self {
-    Self {
-      gpus: Group::new(
-        |gpus| {
-          if gpus.is_empty() {
-            local::NO_GPU_REST
-          } else {
-            Duration::ZERO
-          }
-        },
-        || Box::new(local::read_gpus),
-      ),
-      slow: Group::new(|_| MINIMUM_CPU_UPDATE_INTERVAL, move || read_slow(has_processes)),
-    }
-  }
-
-  /// The newest values, for `Quick::snapshot`. It starts the next reading of each group when the last one is done and
-  /// began at least a `step` ago. Callers with different steps can share this: the shortest one sets the pace.
-  pub fn newest(&mut self, step: Duration) -> (Option<Arc<Vec<Gpu>>>, Option<Arc<Snapshot>>) {
-    let now = Instant::now();
-    (self.gpus.newest(now, step), self.slow.newest(now, step))
-  }
-
-  /// Ends the threads and the program of a reading, and waits for neither. Call it when nobody needs a fast reading.
-  pub fn rest(&mut self) {
-    self.gpus.rest();
-    self.slow.rest();
-  }
-
-  /// Begins with the values of the newest full reading, if there is one.
-  pub fn start(&mut self, full: Option<&Snapshot>) {
-    let now = Instant::now();
-    let gpus = full.filter(|full| !full.gpus_pending());
-    self.gpus.start(now, gpus.map(|full| full.gpus().clone()));
-    self.slow.start(now, full.filter(|full| !full.tasks_pending()).cloned());
-  }
-}
-
 /// Values that come from one thread at a time. A late one stays as it is until the next one comes.
 struct Group<T> {
   /// When the last reading began.
@@ -173,6 +124,55 @@ impl<T> Drop for Group<T> {
   }
 }
 
+type Read<T> = Box<dyn FnMut(&AtomicBool) -> Option<T>>;
+
+/// Reads what is too slow for `Quick`, on a thread for each of two groups, so that neither waits for the other: the GPUs,
+/// and all that a full reading has beside them. No call waits for a reading.
+pub struct Slower {
+  gpus: Group<Vec<Gpu>>,
+  slow: Group<Snapshot>,
+}
+
+impl Slower {
+  /// The process list costs the most, so a caller that reads none can leave it out.
+  pub fn new(has_processes: bool) -> Self {
+    Self {
+      gpus: Group::new(
+        |gpus| {
+          if gpus.is_empty() {
+            local::NO_GPU_REST
+          } else {
+            Duration::ZERO
+          }
+        },
+        || Box::new(local::read_gpus),
+      ),
+      slow: Group::new(|_| MINIMUM_CPU_UPDATE_INTERVAL, move || read_slow(has_processes)),
+    }
+  }
+
+  /// The newest values, for `Quick::snapshot`. It starts the next reading of each group when the last one is done and
+  /// began at least a `step` ago. Callers with different steps can share this: the shortest one sets the pace.
+  pub fn newest(&mut self, step: Duration) -> (Option<Arc<Vec<Gpu>>>, Option<Arc<Snapshot>>) {
+    let now = Instant::now();
+    (self.gpus.newest(now, step), self.slow.newest(now, step))
+  }
+
+  /// Ends the threads and the program of a reading, and waits for neither. Call it when nobody needs a fast reading.
+  pub fn rest(&mut self) {
+    self.gpus.rest();
+    self.slow.rest();
+  }
+
+  /// Begins with the values of the newest full reading, if there is one.
+  pub fn start(&mut self, full: Option<&Snapshot>) {
+    let now = Instant::now();
+    let gpus = full.filter(|full| !full.gpus_pending());
+    self.gpus.start(now, gpus.map(|full| full.gpus().clone()));
+    self.slow.start(now, full.filter(|full| !full.tasks_pending()).cloned());
+  }
+}
+
 struct Worker<T> {
   /// When its reading began, or nothing while it waits for the next call.
   began: Option<Instant>,
@@ -239,6 +239,14 @@ impl Slower {
   }
 }
 
+#[cfg(test)]
+impl Slower {
+  /// Whether no reading was asked for since the last rest.
+  pub(crate) fn is_resting(&self) -> bool {
+    self.gpus.asked.is_none() && self.slow.asked.is_none()
+  }
+}
+
 #[cfg(any(test, feature = "stand-in"))]
 fn hang<T>(_: &AtomicBool) -> Option<T> {
   let (_sender, nothing) = mpsc::channel();
@@ -255,14 +263,6 @@ impl<T: Send + 'static> Group<T> {
     let read = self.workers[index].values.recv_timeout(Duration::from_secs(120));
     self.keep(index, read.unwrap());
     self.take();
-  }
-}
-
-#[cfg(test)]
-impl Slower {
-  /// Whether no reading was asked for since the last rest.
-  pub(crate) fn is_resting(&self) -> bool {
-    self.gpus.asked.is_none() && self.slow.asked.is_none()
   }
 }
 
