@@ -273,7 +273,8 @@ impl Snapshot {
   }
 
   pub fn reading(&self) -> Reading {
-    let sum = |rate: fn(&Interface) -> f64| self.interfaces.iter().map(rate).sum::<f64>();
+    // `sum` gives -0 for a host without interfaces.
+    let sum = |rate: fn(&Interface) -> f64| self.interfaces.iter().map(rate).fold(0.0, |total, rate| total + rate);
     // A host can say any size, and the sum of two may not fit in 64 bits.
     let bytes = |size: fn(&Volume) -> u64| self.volumes.iter().map(|volume| u128::from(size(volume))).sum();
     Reading::default()
@@ -503,6 +504,13 @@ mod tests {
         assert_eq!(reading.gpu(), None);
         assert_eq!(reading.load(), None);
         assert_eq!(reading.disk(), None);
+      }
+
+      #[test]
+      fn it_reads_no_traffic_as_zero_without_a_minus() {
+        let reading = Snapshot::default().reading();
+        let rates = [reading.download(), reading.upload()];
+        assert_eq!(rates.map(|rate| rate.unwrap().to_string()), ["0", "0"]);
       }
 
       #[test]
