@@ -207,6 +207,14 @@ mod tests {
 
       static LINES_WRITTEN: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
+      /// Lets more than a minute pass, and then the log say what it has to.
+      async fn pass() {
+        // It starts to count the time only now.
+        tokio::task::yield_now().await;
+        tokio::time::advance(Duration::from_secs(61)).await;
+        tokio::task::yield_now().await;
+      }
+
       #[tokio::test(start_paused = true)]
       async fn it_writes_ten_in_a_minute_and_then_counts_the_rest() {
         let log = Log::new(|text| LINES_WRITTEN.lock().unwrap().push(text.into()));
@@ -216,11 +224,11 @@ mod tests {
             log.line("somebody came");
           }
           assert_eq!(written(), ["somebody came"; 10]);
-          sleep(Duration::from_secs(61)).await;
+          pass().await;
           assert_eq!(written(), ["990 more lines about connections in one minute"]);
         }
         log.line("somebody came");
-        sleep(Duration::from_secs(61)).await;
+        pass().await;
         assert_eq!(written(), ["somebody came"]);
       }
     }
@@ -320,7 +328,7 @@ mod tests {
           gone.push(loser);
           assert_eq!(room.entries.lock().unwrap().len(), LIMIT);
           assert!(room.admit(stranger).await.is_none());
-          tokio::task::yield_now().await;
+          (&mut strangers[loser]).await.unwrap();
           for (index, task) in strangers.iter().enumerate() {
             assert_eq!(task.is_finished(), gone.contains(&index), "{index}");
           }

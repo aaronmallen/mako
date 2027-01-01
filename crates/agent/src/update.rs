@@ -186,7 +186,7 @@ mod tests {
       let hour = Duration::from_secs(60 * 60);
       // Its start, an hour and more than a day.
       for wait in [Duration::from_secs(1), hour, 25 * hour] {
-        tokio::time::sleep(wait).await;
+        tokio::time::advance(wait).await;
         assert_eq!(place.releases.checks() + place.releases.downloads(), 0);
       }
       assert!(orders.begin());
@@ -198,7 +198,7 @@ mod tests {
       assert!(checks > 0);
       // It does not try again by itself.
       for wait in [2 * hour, 25 * hour] {
-        tokio::time::sleep(wait).await;
+        tokio::time::advance(wait).await;
         assert_eq!(place.releases.checks(), checks);
       }
       place.releases.offer("99.9.9", &says("99.9.9"), Fault::None);
@@ -219,7 +219,7 @@ mod tests {
         tokio::join!(
           try_with(&good, Fault::Silence),
           try_with(&good, Fault::Stall),
-          try_with(b"#!/bin/sh\nexec sleep 300", Fault::None),
+          try_with(b"#!/bin/sh\nkill -STOP $$", Fault::None),
         )
       };
       let (_, _, hung) = tokio::time::timeout(Duration::from_secs(50), all).await.unwrap();
@@ -232,7 +232,7 @@ mod tests {
       place.releases.offer("99.9.9", &says("99.9.9"), Fault::None);
       place.releases.hold();
       // It answers its own update, and is slow once a file says so.
-      let newer = b"#!/bin/sh\n[ -e \"${0%/*}/busy\" ] && exec sleep 300\necho mako-agent 99.9.10\n";
+      let newer = b"#!/bin/sh\n[ -e \"${0%/*}/busy\" ] && kill -STOP $$\necho mako-agent 99.9.10\n";
       let install_newer = async {
         until_download(&place.releases).await;
         place.releases.offer("99.9.10", newer, Fault::None);

@@ -3,13 +3,15 @@
 #[cfg(unix)]
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::{
+  collections::BTreeMap,
   fs::File,
-  io::Write,
+  io::{BufRead, BufReader, Read, Write},
   net::SocketAddr,
   path::{Path, PathBuf},
   process::{Child, Command, Stdio},
-  sync::Arc,
-  time::{Duration, Instant},
+  sync::{Arc, Condvar, Mutex},
+  thread::JoinHandle,
+  time::Duration,
 };
 
 use futures_util::{SinkExt, StreamExt};
@@ -17,52 +19,68 @@ use mako_model::{
   ApprovalId, Asking, CONNECTION_LABEL, Code, Ending, Introduction, Key, Outcome, Protected, Purpose, Refused, Request,
   Response, Standing,
 };
-use tokio::{net::TcpStream, time::timeout};
+use tokio::{io::AsyncWriteExt, net::TcpStream, time::timeout};
 use tokio_tungstenite::{WebSocketStream, tungstenite::Message};
 
 const AGENT: &str = env!("CARGO_BIN_EXE_mako-agent");
+/// Only ends a test that hangs.
+const LIMIT: Duration = Duration::from_secs(60);
+
+/// What each agent wrote so far, by the ID of its process, and the sign that one wrote more.
+static LOGS: (Mutex<BTreeMap<u32, String>>, Condvar) = (Mutex::new(BTreeMap::new()), Condvar::new());
 
 /// An agent that runs until the test ends.
 struct Agent {
-  log: PathBuf,
   process: Child,
+  reader: Option<JoinHandle<()>>,
 }
 
 impl Agent {
-  /// Starts an agent on this folder, and keeps its log beside it.
-  fn start(state: &Path, name: &str) -> Self {
-    let log = state.with_file_name(name);
-    let process = Command::new(AGENT)
-      .args(["run", "--no-update", "--listen", "127.0.0.1:0", "--state"])
+  /// Starts an agent on this folder, and keeps what it writes.
+  fn start(state: &Path) -> Self {
+    let mut process = Command::new(AGENT)
+      .args([
+        "run",
+        "--no-inventory",
+        "--no-update",
+        "--listen",
+        "127.0.0.1:0",
+        "--state",
+      ])
       .arg(state)
-      .stderr(File::create(&log).unwrap())
+      .stderr(Stdio::piped())
       .stdin(Stdio::null())
       .spawn()
       .unwrap();
+    let (id, mut log) = (process.id(), BufReader::new(process.stderr.take().unwrap()));
+    let reader = std::thread::spawn(move || {
+      let mut line = String::new();
+      while log.read_line(&mut line).is_ok_and(|length| length > 0) {
+        *LOGS.0.lock().unwrap().entry(id).or_default() += &std::mem::take(&mut line);
+        LOGS.1.notify_all();
+      }
+    });
     Self {
-      log,
       process,
+      reader: Some(reader),
     }
   }
 
   /// Where it takes connections.
   fn address(&self) -> SocketAddr {
-    let find = || {
-      let log = self.log();
-      let (_, rest) = log.split_once("listens on ")?;
-      rest.split_once('\n')?.0.trim().parse().ok()
-    };
-    until(|| find().is_some());
-    find().unwrap()
+    let log = self.until_it_says("listens on ");
+    let (_, rest) = log.split_once("listens on ").unwrap();
+    rest.split_once('\n').unwrap().0.trim().parse().unwrap()
   }
 
-  fn log(&self) -> String {
-    std::fs::read_to_string(&self.log).unwrap()
+  /// Stops it, and gives all that it wrote.
+  fn end(mut self) -> String {
+    self.stop();
+    self.reader.take().unwrap().join().unwrap();
+    LOGS.0.lock().unwrap().remove(&self.process.id()).unwrap_or_default()
   }
-}
 
-impl Drop for Agent {
-  fn drop(&mut self) {
+  fn stop(&mut self) {
     // Windows leaves the programs that the agent started, such as its look at this computer.
     #[cfg(windows)]
     let _ = Command::new("taskkill")
@@ -70,6 +88,30 @@ impl Drop for Agent {
       .output();
     let _ = self.process.kill();
     let _ = self.process.wait();
+  }
+
+  /// Waits until it has written this, and gives all that it wrote so far.
+  fn until_it_says(&self, text: &str) -> String {
+    let id = self.process.id();
+    let logs = until(|logs| logs.get(&id).is_some_and(|log| log.contains(text)));
+    logs[&id].clone()
+  }
+
+  /// Waits until it answers connections. Before that it has read its list, and holds the folder or says why not.
+  fn until_it_serves(&self) {
+    let mut stream = std::net::TcpStream::connect(self.address()).unwrap();
+    stream.set_read_timeout(Some(LIMIT)).unwrap();
+    // This is no greeting, so the agent ends the connection as soon as it looks at it.
+    stream.write_all(&[0; 16]).unwrap();
+    if let Err(error) = stream.read_to_end(&mut Vec::new()) {
+      assert!(!is_late(&error), "the agent does not serve");
+    }
+  }
+}
+
+impl Drop for Agent {
+  fn drop(&mut self) {
+    self.stop();
   }
 }
 
@@ -175,6 +217,14 @@ impl Mako {
     }
   }
 
+  /// Leaves, and waits until the agent knows that. It forgets a Mako before it ends the connection.
+  async fn leave(mut self) {
+    let stream = self.socket.get_mut();
+    let _ = stream.shutdown().await;
+    let mut rest = tokio::io::sink();
+    let _ = timeout(LIMIT, tokio::io::copy(stream, &mut rest)).await.unwrap();
+  }
+
   async fn say(&mut self, request: &Request) {
     let text = serde_json::to_string(request).unwrap();
     self.socket.send(Message::text(text)).await.unwrap();
@@ -231,6 +281,14 @@ fn command(state: &Path, args: &[&str]) -> Said {
   }
 }
 
+/// Whether a read ended since nothing came in time.
+fn is_late(error: &std::io::Error) -> bool {
+  matches!(
+    error.kind(),
+    std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+  )
+}
+
 /// Writes the list of an agent that approved these before, and starts none.
 fn prepare(state: &Path, approved: &[(&str, &Key, &str)]) {
   drop(started(state));
@@ -246,16 +304,10 @@ fn prepare(state: &Path, approved: &[(&str, &Key, &str)]) {
   std::fs::set_permissions(&file, PermissionsExt::from_mode(0o600)).unwrap();
 }
 
-/// An agent that has read its list and answers commands. Before that, the command reads the list by itself and says that
-/// no agent holds the folder.
+/// An agent that has read its list and answers commands.
 fn started(state: &Path) -> Agent {
-  let agent = Agent::start(state, "log");
-  until(|| agent.log().contains("listens on"));
-  let is_answered = || {
-    let said = command(state, &["approvals"]);
-    said.code == 0 && !said.output.contains("No agent holds")
-  };
-  until(|| is_answered() || agent.log().contains("no approval"));
+  let agent = Agent::start(state);
+  agent.until_it_serves();
   agent
 }
 
@@ -266,12 +318,14 @@ fn state() -> (tempfile::TempDir, PathBuf) {
   (folder, state)
 }
 
-fn until(is_done: impl Fn() -> bool) {
-  let deadline = Instant::now() + Duration::from_secs(60);
-  while !is_done() {
-    assert!(Instant::now() < deadline, "it took too long");
-    std::thread::sleep(Duration::from_millis(20));
-  }
+/// Waits until the agents have written what this looks for.
+fn until(is_there: impl Fn(&BTreeMap<u32, String>) -> bool) -> BTreeMap<u32, String> {
+  let (logs, changed) = &LOGS;
+  let (logs, wait) = changed
+    .wait_timeout_while(logs.lock().unwrap(), LIMIT, |logs| !is_there(logs))
+    .unwrap();
+  assert!(!wait.timed_out(), "{logs:?}");
+  logs.clone()
 }
 
 mod approvals {
@@ -517,13 +571,8 @@ mod approve {
       let agent = started(&state);
       let one = Mako::ask(&agent, &state, "desk").await;
       let question = Terminal::start(&state, "[y/N]");
-      drop(one);
+      one.mako.leave().await;
       let next = Mako::ask(&agent, &state, "desk").await;
-      until(|| {
-        command(&state, &["approve"])
-          .output
-          .starts_with("1 Mako asks this agent")
-      });
       let (code, said) = question.answer("y\n");
       assert_eq!(code, Some(1));
       assert!(
@@ -612,9 +661,9 @@ mod approve {
     let list = command(&state, &["approvals"]).output;
     assert!(list.starts_with("1 Mako is approved") && list.contains(&real.id.to_string()));
     let line = format!("mako-agent: approved a Mako: {} desk from 127.0.0.1\n", real.id);
-    assert_eq!(agent.log().matches(&line).count(), 1);
+    assert_eq!(agent.end().matches(&line).count(), 1);
     let stranger = strangers.pop().unwrap();
-    drop((agent, strangers));
+    drop(strangers);
     let agent = started(&state);
     assert_eq!(standing(&agent, &state, &real.key).await, approved);
     assert_eq!(standing(&agent, &state, &stranger.key).await, Standing::NotApproved);
@@ -677,7 +726,7 @@ mod approve {
       Asking::Ended(Ending::NotSaved { .. })
     ));
     assert_eq!(standing(&agent, &state, &one.key).await, Standing::NotApproved);
-    assert!(agent.log().contains(&format!(". {} is not approved\n", one.id)));
+    agent.until_it_says(&format!(". {} is not approved\n", one.id));
   }
 }
 
@@ -692,15 +741,15 @@ mod folder {
     let (_folder, state) = state();
     // The system takes the folder back from the first two when they are killed.
     for _ in 0..2 {
-      let agents = ["first", "second"].map(|name| Agent::start(&state, name));
-      until(|| agents.iter().any(|agent| agent.log().contains(REFUSAL)));
-      let refusals = agents
-        .iter()
-        .filter(|agent| agent.log().contains("offering no approval"));
-      assert_eq!(refusals.count(), 1);
+      let agents = [Agent::start(&state), Agent::start(&state)];
+      until(|logs| logs.values().any(|log| log.contains(REFUSAL)));
       for agent in &agents {
-        assert!(agent.log().contains("listens on"));
+        agent.until_it_serves();
       }
+      let logs = agents.map(Agent::end);
+      assert!(logs.iter().all(|log| log.contains("listens on")));
+      let refusals = logs.iter().filter(|log| log.contains("offering no approval"));
+      assert_eq!(refusals.count(), 1);
     }
   }
 }
@@ -769,16 +818,25 @@ mod revoke {
         updates: false,
       })
       .await;
-    for _ in 0..3 {
-      assert!(!matches!(other.hear().await, Response::Approval(_)));
-    }
-    drop(other);
-    until(|| !command(&state, &["approvals"]).output.contains(" yes "));
+    // The agent tells of a lost approval before it answers this.
+    other.say(&request).await;
+    let outcome = loop {
+      match other.hear().await {
+        Response::Approval(standing) => panic!("{standing:?}"),
+        Response::Outcome {
+          outcome, ..
+        } => break outcome,
+        _ => {}
+      }
+    };
+    assert_eq!(outcome, Outcome::Refused(Refused::UnknownRequest));
+    other.leave().await;
+    assert!(!command(&state, &["approvals"]).output.contains(" yes "));
     let said = command(&state, &["revoke", "9d04b7aa"]);
     assert!(said.output.contains("That Mako is not connected."));
-    let log = agent.log();
     assert_eq!(
-      log
+      agent
+        .end()
         .matches("mako-agent: approval taken back on this host: 3fa9c21e desk\n")
         .count(),
       1
@@ -805,7 +863,7 @@ mod revoke {
       assert!(list.output.contains("taken back, not saved"));
       assert!(list.output.contains("Run mako-agent revoke 3fa9c21e again."));
     }
-    assert!(agent.log().contains(". 3fa9c21e would come back at the next start\n"));
+    agent.until_it_says(". 3fa9c21e would come back at the next start\n");
     std::fs::remove_dir_all(&file).unwrap();
     std::fs::rename(&kept, &file).unwrap();
     assert_eq!(command(&state, &["revoke", "3fa9c21e"]).code, 0);
@@ -860,19 +918,22 @@ mod revoke {
   /// Whatever comes first, the agent has the list from before or after, and the command says which.
   #[test]
   fn it_works_while_an_agent_starts() {
-    for step in 0..6 {
+    let moments: [fn(&Agent); 3] = [
+      |_| {},
+      |agent| drop(agent.until_it_says("listens on")),
+      Agent::until_it_serves,
+    ];
+    for moment in moments.iter().cycle().take(6) {
       let (_folder, state) = state();
       prepare(&state, &[("3fa9c21e", &Key::random().unwrap(), "desk")]);
-      let agent = Agent::start(&state, "log");
-      std::thread::sleep(Duration::from_millis(step * 10));
+      let agent = Agent::start(&state);
+      moment(&agent);
       let said = command(&state, &["revoke", "3fa9c21e"]);
       assert_eq!(said.code, 0, "{said:?}");
-      until(|| agent.log().contains("listens on"));
-      until(|| {
-        let list = command(&state, &["approvals"]);
-        assert!(list.output.starts_with("No Mako is approved"), "{list:?}");
-        !list.output.contains("No agent holds")
-      });
+      agent.until_it_serves();
+      let list = command(&state, &["approvals"]).output;
+      assert!(list.starts_with("No Mako is approved"), "{list}");
+      assert!(!list.contains("No agent holds"), "{list}");
     }
   }
 }

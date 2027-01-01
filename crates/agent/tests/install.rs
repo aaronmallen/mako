@@ -9,16 +9,13 @@ use std::{
   os::unix::fs::{PermissionsExt, symlink},
   path::{Path, PathBuf},
   process::{Command, Output, Stdio},
-  sync::Arc,
   time::Duration,
 };
 
-use mako_config::{Host, Keyring, SourceType};
+use mako_config::SourceType;
 use mako_model::{Key, Target, UpdateOrders};
-use mako_monitor::Monitor;
 use mako_sources::{ApprovalRequest, Cancel, Event, Source};
 use pretty_assertions::assert_eq;
-use zeroize::Zeroizing;
 
 const AGENT: &str = env!("CARGO_BIN_EXE_mako-agent");
 
@@ -53,26 +50,41 @@ const MACOS: &str = "Library/LaunchAgents/dev.aaronmallen.mako-agent.plist";
 /// Starts the program of a service with only what the file of the service gives it. An empty setting is not there.
 const START: &str = r#"
 stop() {
-  if [ -f "$LAB/pid" ] && kill "$(cat "$LAB/pid")" 2>/dev/null; then
-    # A real service manager waits too, so the port is free for the next start.
-    tries=0
-    while runs && [ $((tries += 1)) -lt 400 ]; do /bin/sleep 0.05; done
-  fi
+  # A real service manager waits too, so the port is free for the next start.
+  if [ -f "$LAB/pid" ] && kill "$(cat "$LAB/pid")" 2>/dev/null; then wait_for_end; fi
   rm -f "$LAB/pid"
 }
 start() {
   log=$(cat "$LAB/log")
   no_inventory=$(cat "$LAB/no-inventory")
   no_update=$(cat "$LAB/no-update")
-  env -i HOME="$HOME" MAKO_AGENT_STATE="$(cat "$LAB/state")" MAKO_AGENT_LISTEN="$(cat "$LAB/listen")" \
-    ${no_inventory:+MAKO_AGENT_NO_INVENTORY="$no_inventory"} ${no_update:+MAKO_AGENT_NO_UPDATE="$no_update"} \
-    "$HOME/.local/bin/mako-agent" >/dev/null 2>>"$log" &
-  echo $! >"$LAB/pid"
+  rm -f "$LAB/end"
+  mkfifo "$LAB/end"
+  exec 9<>"$LAB/end"
+  # This shell holds the pipe open until the program has ended.
+  (
+    env -i HOME="$HOME" MAKO_AGENT_STATE="$(cat "$LAB/state")" MAKO_AGENT_LISTEN="$(cat "$LAB/listen")" \
+      ${no_inventory:+MAKO_AGENT_NO_INVENTORY="$no_inventory"} ${no_update:+MAKO_AGENT_NO_UPDATE="$no_update"} \
+      "$HOME/.local/bin/mako-agent" 2>>"$log" 9>&- &
+    echo $! >&9
+    wait $!
+  ) >/dev/null 2>&1 &
+  read -r pid <&9
+  echo "$pid" >"$LAB/pid"
+  exec 9>&-
 }
 # In a container without an init, a process that ended keeps its ID. It does not run any more.
 runs() {
   [ -f "$LAB/pid" ] && kill -0 "$(cat "$LAB/pid")" 2>/dev/null &&
     ! grep -qs '^State:[[:space:]]*Z' "/proc/$(cat "$LAB/pid")/status"
+}
+# Gives up after a minute.
+wait_for_end() {
+  [ -p "$LAB/end" ] || return 0
+  # A pipe that nobody writes to cannot be opened to read alone.
+  exec 8<>"$LAB/end" 7<"$LAB/end" 8>&-
+  perl -e 'alarm 60; 1 while <STDIN>' <&7
+  exec 7<&-
 }
 "#;
 
@@ -151,14 +163,8 @@ impl Lab {
     assert_eq!(fs::read_dir(self.path("home")).unwrap().count(), 0);
   }
 
-  /// Runs the script as `curl | sh` does, and gives what it printed.
-  fn install(&self, arguments: &[&str]) -> (bool, String) {
-    let script = fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../site/install")).unwrap();
-    self.pipe(&script, arguments)
-  }
-
-  /// Whether the agent that runs now says that it looks at this host.
-  fn looks(&self) -> Option<bool> {
+  /// Whether the agent that runs now looks at this host, and what it does with an order to update.
+  fn greeting(&self) -> (Option<bool>, Option<UpdateOrders>) {
     let target = Target::new("box", &self.variables["MAKO_AGENT_LISTEN"], SourceType::Agent);
     let runtime = tokio::runtime::Builder::new_current_thread()
       .enable_all()
@@ -167,38 +173,39 @@ impl Lab {
     runtime.block_on(async {
       let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
       let source = tokio::spawn(Source::new(target).run(sender));
-      let looks = loop {
-        let event = tokio::time::timeout(Duration::from_secs(60), receiver.recv())
-          .await
-          .unwrap()
-          .unwrap();
-        if let Event::Agent {
-          looks, ..
-        } = event
-        {
-          break looks;
+      // It tries again until the agent takes connections.
+      let greeting = async {
+        loop {
+          if let Event::Agent {
+            looks,
+            orders,
+            ..
+          } = receiver.recv().await.unwrap()
+          {
+            return (looks, orders);
+          }
         }
       };
+      let greeting = tokio::time::timeout(Duration::from_secs(60), greeting).await;
       source.abort();
-      looks
+      greeting.expect("no connection")
     })
+  }
+
+  /// Runs the script as `curl | sh` does, and gives what it printed.
+  fn install(&self, arguments: &[&str]) -> (bool, String) {
+    let script = fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../site/install")).unwrap();
+    self.pipe(&script, arguments)
+  }
+
+  /// Whether the agent that runs now says that it looks at this host.
+  fn looks(&self) -> Option<bool> {
+    self.greeting().0
   }
 
   /// Connects to the agent that runs now, as Mako does, and returns what it does with an order to update.
   fn orders(&self) -> Option<UpdateOrders> {
-    let folder = tempfile::tempdir().unwrap();
-    let file = |name: &str| Some(folder.path().join(name));
-    let mako = Monitor::open_with(file("config.toml"), file("history.db"), Arc::new(NoKeyring)).unwrap();
-    let host = Host::new("box", &self.variables["MAKO_AGENT_LISTEN"], SourceType::Agent).unwrap();
-    mako.add_host(host, "").unwrap();
-    // Mako waits longer after each try, and a busy computer starts an agent slowly.
-    for _ in 0..3000 {
-      if let Some(agent) = mako.hosts()[0].agent() {
-        return agent.orders();
-      }
-      std::thread::sleep(Duration::from_millis(20));
-    }
-    panic!("no connection");
+    self.greeting().1
   }
 
   /// Does the same with an agent that this command starts.
@@ -307,34 +314,6 @@ impl Drop for Lab {
     if let Ok(pid) = fs::read_to_string(self.path("pid")) {
       let _ = Command::new("kill").arg(pid.trim()).status();
     }
-  }
-}
-
-struct NoKeyring;
-
-impl Keyring for NoKeyring {
-  fn delete(&self, _: &Host) -> Result<(), mako_config::Error> {
-    Ok(())
-  }
-
-  fn load(&self, _: &Host) -> Result<Option<Zeroizing<String>>, mako_config::Error> {
-    Ok(None)
-  }
-
-  fn load_key(&self) -> Result<Option<Zeroizing<String>>, mako_config::Error> {
-    Ok(None)
-  }
-
-  fn lock_path(&self) -> Option<PathBuf> {
-    None
-  }
-
-  fn save(&self, _: &Host, _: &str) -> Result<(), mako_config::Error> {
-    Ok(())
-  }
-
-  fn save_key(&self, _: &str) -> Result<(), mako_config::Error> {
-    Ok(())
   }
 }
 
@@ -688,8 +667,7 @@ fn it_shows_the_log_of_an_agent_that_does_not_start() {
   lab.variables.insert("MAKO_AGENT_LISTEN", address);
   // The script looks 20 times, a second apart. Here it looks again once the agent ended, however long that takes. One
   // that never ends is stopped after a minute.
-  let wait = "tries=0; while runs && [ $((tries += 1)) -lt 1200 ]; do /bin/sleep 0.05; done; stop";
-  lab.stand_in("sleep", &format!("{START}{wait}"));
+  lab.stand_in("sleep", &format!("{START}wait_for_end; stop"));
   let (is_installed, said) = lab.install(&[]);
   assert!(
     !is_installed && said.contains("in use") && said.contains("did not start"),

@@ -85,6 +85,8 @@ impl Lock {
         }
         Err(error) => return Err(error.into()),
       }
+      #[cfg(test)]
+      tests::act_meanwhile();
       let owner = match read_in(&dir, LOCK, TOKEN) {
         Ok(owner) => owner,
         // What was seen before says nothing about the next lock.
@@ -317,7 +319,7 @@ pub mod tests {
     static MEANWHILE: RefCell<Option<Box<dyn FnMut()>>> = const { RefCell::new(None) };
   }
 
-  /// Does what the test asked for, right before Mako looks whether the file is as it was.
+  /// Does what the test asked for, right before Mako looks whether the file is as it was or who has the lock.
   pub fn act_meanwhile() {
     MEANWHILE.with_borrow_mut(|act| act.iter_mut().for_each(|act| act()));
   }
@@ -404,8 +406,6 @@ pub mod tests {
     }
 
     mod take {
-      use std::sync::atomic::{AtomicBool, Ordering};
-
       use pretty_assertions::assert_eq;
 
       use super::*;
@@ -414,31 +414,17 @@ pub mod tests {
       fn it_gives_up_on_a_lock_that_changes_hands_each_time() {
         let folder = tempfile::tempdir().unwrap();
         let path = folder.path().join(LOCK);
-        fs::write(&path, "0").unwrap();
-        let is_done = AtomicBool::new(false);
-        std::thread::scope(|scope| {
-          let writer = scope.spawn(|| {
-            let start = Instant::now();
-            let mut number = 0;
-            // It ends at some time, so that a Mako that waits for good fails the test.
-            while !is_done.load(Ordering::Relaxed) && start.elapsed() < PATIENCE {
-              number += 1;
-              fs::write(&path, number.to_string()).unwrap();
-              std::thread::sleep(Duration::from_millis(5));
-            }
-          });
-          // The writer can stall on a busy computer, and its lock must not count as forgotten then.
-          let taken = Lock::take_within(
-            within(folder.path()),
-            folder.path(),
-            PATIENCE,
-            Duration::from_millis(500),
-          );
-          let still_changes = !writer.is_finished();
-          is_done.store(true, Ordering::Relaxed);
-          assert!(still_changes);
-          assert_eq!(taken.err(), Some(Problem::Busy(LOCK.into())));
-        });
+        let (file, mut count) = (path.clone(), 0);
+        let mut change = move || {
+          count += 1;
+          fs::write(&file, count.to_string()).unwrap();
+        };
+        change();
+        meanwhile(change);
+        // One that it saw twice would count as forgotten at once.
+        let wait = Duration::from_millis(300);
+        let taken = Lock::take_within(within(folder.path()), folder.path(), Duration::ZERO, wait);
+        assert_eq!(taken.err(), Some(Problem::Busy(LOCK.into())));
         assert!(path.exists());
       }
 
