@@ -1,4 +1,3 @@
-#![expect(dead_code, reason = "the parts that use these sizes come with the next changes")]
 //! The sizes of text, by what the text is for. Each grows with the text size that the user picked.
 
 use gpui_kit::{Rems, rems};

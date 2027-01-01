@@ -113,22 +113,22 @@ fn it_ends_the_panels_of_a_host_at_one_height() {
     stage.assert_even(&["panel-Memory", "panel-Storage"]);
     let charts = ["chart-Cpu", "chart-Memory", "chart-Storage", "chart-Network"];
     let heights = charts.map(|chart| stage.height(chart));
-    assert!(heights.iter().all(|height| *height >= 120.0), "{heights:?}");
-    assert_eq!(heights[1].min(heights[2]), 120.0);
-    assert!(heights[1].max(heights[2]) > 120.0, "{heights:?}");
+    assert!(heights.iter().all(|height| *height >= 240.0), "{heights:?}");
+    assert_eq!(heights[1].min(heights[2]), 240.0);
+    assert!(heights[1].max(heights[2]) > 240.0, "{heights:?}");
     stage.save(&format!("rows-{host}"));
   }
   stage.open(Screen::Host("workstation".into()));
   let gap = |stage: &mut Stage| stage.area("panel-Gpu").bottom() - stage.area("chart-Gpu").bottom();
   let foot = gap(&mut stage);
-  assert!(stage.height("chart-Gpu") > 120.0);
+  assert!(stage.height("chart-Gpu") > 240.0);
   stage.press(&["1"]);
   // With no CPU beside it, the GPU shares its row with the memory.
   stage.assert_even(&["panel-Gpu", "panel-Memory"]);
   assert_eq!(gap(&mut stage), foot);
   stage.resize(800.0, 2600.0);
-  assert_eq!(stage.height("chart-Gpu"), 120.0);
-  assert_eq!(stage.height("chart-Memory"), 120.0);
+  assert_eq!(stage.height("chart-Gpu"), 240.0);
+  assert_eq!(stage.height("chart-Memory"), 240.0);
 }
 
 #[test]

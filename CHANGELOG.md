@@ -54,6 +54,8 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
 - The GPU graph no longer lists the hosts that report no GPU.
 - Each graph now runs from one edge of its box to the other, and its scale stands on the graph. The lines of the grid
   and the line at the pointer are no longer dashed.
+- The live graphs of a host are twice as tall. Disks and Network have their rates beside their names, and the cores of a
+  CPU stand in narrower columns. Heights and widths that you set stay.
 - "Graph smoothing" in Options takes the place of "Graph style" and its pixel steps. It evens out small jumps in the
   lines, and the numbers stay exact. Pick Off to draw each reading as it is.
 - Options now has the tabs General, Appearance, Units and graphs, Docs and setup, and Updates. A "!" shows when an

@@ -7,30 +7,12 @@ impl Mako {
   pub(super) fn network_panel(&self, host: &HostState, snapshot: &Snapshot, cx: &Context<Self>) -> Div {
     let palette = &self.palette;
     let interfaces = snapshot.interfaces();
-    let has_title = self.settings.graph_titles();
-    let heading = self.panel_heading(Panel::Network, snapshot, cx);
+    let head = graph_header().children(self.panel_heading(Panel::Network, snapshot, cx));
     let Some(interface) = self.interface(host, interfaces) else {
+      let words = "This host reports no network traffic.";
       return self
         .panel_box(Panel::Network, snapshot, cx)
-        .map(|body| {
-          let text = div()
-            .text_color(palette.muted)
-            .child("This host reports no network traffic.");
-          let words = div().px(px(20.0)).py(px(32.0));
-          match heading {
-            Some(title) if has_title => body
-              .child(panel_header(palette).py(px(8.0)).child(title))
-              .child(words.child(text)),
-            title => body.child(
-              words
-                .flex()
-                .gap(px(32.0))
-                .items_center()
-                .children(title)
-                .child(text.min_w(px(0.0))),
-            ),
-          }
-        })
+        .child(head.child(div().min_w(px(0.0)).text_color(palette.muted).child(words)))
         .when(host.is_up(), |body| body.child(self.latency(host, snapshot, cx)));
     };
     let step = |id: &'static str, label: &'static str, arrow: &'static str, by: isize| {
@@ -83,6 +65,7 @@ impl Mako {
     let line = |name, color, top, pick: fn(&Interface) -> f64| Series {
       color,
       dashed: false,
+      filled: false,
       name,
       text: Box::new(move |rate| format::traffic(rate, units)),
       top,
@@ -90,7 +73,7 @@ impl Mako {
     };
     let color = palette.gem(host.host().color());
     let lines = vec![
-      line("Down", color, down_top, Interface::download),
+      line("Down", color, down_top, Interface::download).filled(),
       line("Up", palette.muted, up_top, Interface::upload).dashed(),
     ];
     let name = host.host().name().clone();
@@ -111,24 +94,9 @@ impl Mako {
     let down = (format!("↓ {}", format::size(down, units)), 12);
     let up = (format!("↑ {}", format::size(up, units)), 12);
     let totals = parts([(since, 0), down, up], palette.text);
-    let rate = |label: &'static str, bytes: f64| {
-      div()
-        .flex()
-        .gap(px(8.0))
-        .items_baseline()
-        .child(arrows(label, palette.muted))
-        .child(
-          div()
-            .text_color(palette.strong)
-            .text_size(palette.text_size(26.0))
-            .min_w(palette.text_width(94.0))
-            .text_right()
-            .child(self.traffic(bytes)),
-        )
-    };
     let choice = div()
       .flex()
-      .gap(px(8.0))
+      .gap(ui::gap::TIGHT)
       .items_center()
       .ml_auto()
       .max_w_full()
@@ -142,64 +110,42 @@ impl Mako {
           .child(interface.name().clone()),
       )
       .child(step("next-interface", "Next interface", "▶", 1));
-    let (header, beside) = if has_title {
-      (Some((heading, choice)), None)
-    } else {
-      (None, Some((heading, choice)))
-    };
-    let (title, choice) = beside.map_or((None, None), |(title, choice)| (title, Some(choice)));
     self
       .panel_box(Panel::Network, snapshot, cx)
-      .children(header.map(|(title, choice)| panel_header(palette).py(px(8.0)).children(title).child(choice)))
       .child(
-        div()
-          .flex()
-          .flex_auto()
-          .flex_col()
-          .gap(px(16.0))
-          .px(px(20.0))
-          .py(px(16.0))
-          .child(
-            div()
-              .flex()
-              .flex_wrap()
-              .gap_x(px(32.0))
-              .gap_y(px(8.0))
-              .when(!has_title, |line| line.items_center())
-              .children(title)
-              .child(rate("↓ down", interface.download()))
-              .child(rate("↑ up", interface.upload()))
-              .children(choice),
-          )
-          .child(self.live_chart(Some(Panel::Network), lines, cx).test_support())
-          .child(scale)
-          .child(
-            div()
-              .flex()
-              .flex_wrap()
-              .gap_x(px(16.0))
-              .gap_y(px(8.0))
-              .items_center()
-              .child(totals)
-              .child(
-                button("reset-totals", "Reset totals", palette)
-                  .ml_auto()
-                  .on_click(cx.listener(move |this, _, _, cx| {
-                    let host = this.hosts.iter().find(|host| *host.host().name() == name);
-                    let baseline = host.map(|host| Baseline {
-                      at: mako_model::now(),
-                      totals: host.totals().clone(),
-                    });
-                    if let Some(baseline) = baseline {
-                      this.host_screen.baselines.insert(name.clone(), baseline);
-                    }
-                    cx.notify();
-                  }))
-                  .text_size(palette.text_size(18.0))
-                  .child("Reset totals")
-                  .test_support(),
-              ),
-          ),
+        head
+          .child(self.rate("↓ down", self.traffic(interface.download())))
+          .child(self.rate("↑ up", self.traffic(interface.upload())))
+          .child(choice),
+      )
+      .child(self.live_chart(Some(Panel::Network), lines, cx).test_support())
+      .child(
+        under_graph().child(scale.text_size(ui::text::HINT)).child(
+          div()
+            .flex()
+            .flex_wrap()
+            .gap_x(ui::gap::GROUP)
+            .gap_y(ui::gap::WORD)
+            .items_center()
+            .child(totals)
+            .child(
+              button("reset-totals", "Reset totals", palette)
+                .ml_auto()
+                .on_click(cx.listener(move |this, _, _, cx| {
+                  let host = this.hosts.iter().find(|host| *host.host().name() == name);
+                  let baseline = host.map(|host| Baseline {
+                    at: mako_model::now(),
+                    totals: host.totals().clone(),
+                  });
+                  if let Some(baseline) = baseline {
+                    this.host_screen.baselines.insert(name.clone(), baseline);
+                  }
+                  cx.notify();
+                }))
+                .child("Reset totals")
+                .test_support(),
+            ),
+        ),
       )
       .when(host.is_up(), |body| body.child(self.latency(host, snapshot, cx)))
   }
@@ -262,14 +208,14 @@ impl Mako {
       .collect();
     let highest = values.iter().filter_map(|(_, value)| *value).reduce(f64::max);
     div()
-      .border_t_2()
+      .border_t_1()
       .border_color(palette.grid)
-      .pt(px(14.0))
-      .mx(px(20.0))
-      .mb(px(16.0))
+      .pt(ui::gap::ROW)
+      .mx(ui::gap::EDGE)
+      .mb(ui::gap::GROUP)
       .flex()
       .flex_col()
-      .gap(px(10.0))
+      .gap(ui::gap::WORD)
       .child(
         div()
           .id("host-latency")
@@ -278,13 +224,12 @@ impl Mako {
           .flex()
           .flex_wrap()
           .items_baseline()
-          .gap_x(px(14.0))
-          .gap_y(px(2.0))
+          .gap_x(ui::gap::ROW)
           .child(div().text_color(palette.muted).child("Latency to this host"))
           .child(
             div()
               .text_color(palette.strong)
-              .text_size(palette.text_size(26.0))
+              .text_size(ui::text::FIGURE)
               .child(value),
           )
           .children(reason)
@@ -295,6 +240,7 @@ impl Mako {
         let series = Series {
           color: palette.gem(host.host().color()),
           dashed: false,
+          filled: false,
           name: "Latency",
           text: Box::new(format::milliseconds),
           top,
@@ -305,12 +251,18 @@ impl Mako {
           format::count(top as usize)
         );
         body
-          .child(self.live_chart(None, vec![series], cx).test_support())
+          .child(
+            self
+              .live_chart(None, vec![series], cx)
+              .mx(-ui::gap::EDGE)
+              .test_support(),
+          )
           .child(
             div()
               .id("latency-scale")
               .aria_label(scale.clone())
               .text_color(palette.muted)
+              .text_size(ui::text::HINT)
               .child(scale)
               .test_support(),
           )

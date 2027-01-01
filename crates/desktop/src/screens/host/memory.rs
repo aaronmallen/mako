@@ -18,31 +18,20 @@ impl Mako {
     });
     self
       .panel_box(Panel::Memory, snapshot, cx)
+      .child(self.panel_head(
+        div().children(self.panel_heading(Panel::Memory, snapshot, cx)),
+        None,
+        Some(format::percent(used)),
+      ))
+      .child(self.usage_chart(host, Panel::Memory, Metric::Memory, cx).test_support())
       .child(
-        panel_header(palette)
-          .children(self.panel_heading(Panel::Memory, snapshot, cx))
-          .child(self.reading(format::percent(used)).ml_auto()),
-      )
-      .child(
-        div()
-          .flex()
-          .flex_auto()
-          .flex_col()
-          .gap(px(16.0))
-          .px(px(20.0))
-          .py(px(16.0))
-          .child(self.usage_chart(host, Panel::Memory, Metric::Memory, cx).test_support())
-          .child(
-            div()
-              .flex()
-              .flex_col()
-              .gap(px(6.0))
-              .child(meter("Used", used, used_text, palette))
-              .child(part(cache, memory.cached()))
-              .children(memory.arc_free().map(|free| part("ARC free", free)))
-              .child(part("Free", memory.free()))
-              .children(swap),
-          ),
+        under_graph()
+          .gap(ui::gap::TIGHT)
+          .child(meter("Used", used, used_text, palette))
+          .child(part(cache, memory.cached()))
+          .children(memory.arc_free().map(|free| part("ARC free", free)))
+          .child(part("Free", memory.free()))
+          .children(swap),
       )
   }
 }

@@ -2,16 +2,22 @@
 //! and the keyboard shows as a ring that takes no room.
 
 use gpui_kit::{
-  BoxShadow, Div, ElementId, FontWeight, InteractiveElement, MouseButton, ParentElement, Rgba, Role, SharedString,
-  Stateful, StatefulInteractiveElement, StyleRefinement, Styled, Toggled, div, point, prelude::FluentBuilder, px,
+  BoxShadow, Div, ElementId, FontWeight, InteractiveElement, MouseButton, ParentElement, Pixels, Rgba, Role,
+  SharedString, Stateful, StatefulInteractiveElement, StyleRefinement, Styled, Toggled, div, point,
+  prelude::FluentBuilder, px,
 };
 
 use super::icon::{Icon, MEDIUM, dot, icon};
 use crate::{palette::Palette, ui, widget::scaled};
 
+/// From the edge of a button to its name.
+const SIDE: Pixels = px(14.0);
+
 /// What a button stands for.
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub enum Kind {
+  /// One for something that does not show now. It has no fill.
+  Bare,
   /// The one that does what the page or the form is for.
   Main,
   Plain,
@@ -31,7 +37,7 @@ pub fn button_of(
   palette: &Palette,
 ) -> Stateful<Div> {
   let (ring, wash) = (palette.strong, palette.wash);
-  let button = pressed(id, label, palette).px(px(14.0)).rounded(ui::corner::FULL);
+  let button = pressed(id, label, palette).px(SIDE).rounded(ui::corner::FULL);
   let filled = |button: Stateful<Div>, fill, ink| {
     button
       .bg(fill)
@@ -39,6 +45,10 @@ pub fn button_of(
       .text_color(ink)
   };
   match kind {
+    Kind::Bare => button
+      .hover(move |style| style.bg(wash))
+      .line_through()
+      .text_color(palette.muted),
     Kind::Main => filled(button, palette.accent, palette.on_accent),
     Kind::Plain => button
       .bg(palette.soft())
@@ -65,6 +75,12 @@ pub fn card(id: impl Into<ElementId>, label: impl Into<SharedString>, palette: &
     .whitespace_normal()
 }
 
+/// Gives a plain button a dashed edge in this color: one that does something once, or that brings back what stands
+/// behind something else.
+pub fn dashed(button: Stateful<Div>, edge: Rgba) -> Stateful<Div> {
+  button.border_color(edge).border_dashed()
+}
+
 /// A round button that shows the dot of a host.
 pub fn gem_button(
   id: impl Into<ElementId>,
@@ -77,6 +93,28 @@ pub fn gem_button(
     .aria_toggled(toggled(chosen))
     .when(chosen, |button| marked(button, palette))
     .child(dot(MEDIUM, color))
+}
+
+/// A toggle as low as the line it stands in, such as the name of an app in a list. Its words are normal text.
+pub fn line_toggle(
+  id: impl Into<ElementId>,
+  label: impl Into<SharedString>,
+  is_on: bool,
+  palette: &Palette,
+) -> Stateful<Div> {
+  let wash = palette.wash;
+  pressed(id, label, palette)
+    .aria_toggled(toggled(is_on))
+    .flex_initial()
+    .font_weight(FontWeight::NORMAL)
+    .h_auto()
+    .hover(move |style| style.bg(wash))
+    .justify_start()
+    .min_h(px(32.0))
+    .rounded(ui::corner::BADGE)
+    .text_size(ui::text::TEXT)
+    .whitespace_normal()
+    .when(is_on, |part| part.bg(wash).border_color(palette.accent))
 }
 
 pub fn main_button(id: impl Into<ElementId>, label: impl Into<SharedString>, palette: &Palette) -> Stateful<Div> {
@@ -117,7 +155,7 @@ pub(super) fn ring_on(style: StyleRefinement, ring: Rgba, ink: Rgba) -> StyleRef
 
 /// The empty room of a button with this name, for one that comes and goes and must move nothing.
 pub fn room(name: impl Into<SharedString>) -> Div {
-  shaped(div()).child(name.into()).invisible().px(px(14.0))
+  shaped(div()).child(name.into()).invisible().px(SIDE)
 }
 
 /// A round button for one icon or one sign.

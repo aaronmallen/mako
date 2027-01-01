@@ -93,7 +93,7 @@ impl Mako {
         .id(id)
         .aria_label(text.clone())
         .flex()
-        .gap(px(8.0))
+        .gap(ui::gap::WORD)
         .items_center()
         .text_color(color)
         .child(icon(symbol, LARGE, color))
@@ -125,9 +125,7 @@ impl Mako {
         .test_support()
     };
     let factor = self.task_cpu_factor(name);
-    let head = row(palette)
-      .border_t_0()
-      .text_color(palette.muted)
+    let head = head(palette)
       .child(cell(0.28, 20.0, 12.0).child("Name"))
       .child(cell(0.18, 12.0, 12.0).child(second))
       .child(cell(0.2, 12.0, 12.0).flex().child(sorter("CPU", TaskSort::Cpu)))
@@ -179,17 +177,13 @@ impl Mako {
           div()
             .id("tasks-empty")
             .aria_label(text)
-            .p(px(20.0))
+            .p(ui::gap::EDGE)
             .text_color(palette.muted)
             .child(text)
             .test_support(),
         )
       });
-    let table = div()
-      .min_w(self.palette.text_width(720.0))
-      .text_size(palette.text_size(19.0))
-      .w_full()
-      .child(head);
+    let table = div().min_w(self.palette.text_width(720.0)).w_full().child(head);
     let table = if beside {
       let content = table
         .flex()
@@ -221,7 +215,7 @@ impl Mako {
     self
       .panel_box(Panel::Tasks, snapshot, cx)
       .child(
-        panel_header(palette)
+        graph_header()
           .children(self.panel_heading(Panel::Tasks, snapshot, cx))
           .when(containers.is_some(), |header| {
             let name = name.clone();
@@ -251,8 +245,8 @@ impl Mako {
             div()
               .flex()
               .flex_wrap()
-              .gap_x(px(20.0))
-              .gap_y(px(8.0))
+              .gap_x(ui::gap::EDGE)
+              .gap_y(ui::gap::WORD)
               .items_center()
               .ml_auto()
               .when(updates > 0, |flags| {
@@ -270,7 +264,7 @@ impl Mako {
               .child(
                 div()
                   .flex()
-                  .gap(px(8.0))
+                  .gap(ui::gap::WORD)
                   .items_center()
                   .child(div().text_color(palette.muted).child("CPU of"))
                   .child(self.switch(
@@ -284,7 +278,7 @@ impl Mako {
               .child(
                 div()
                   .flex()
-                  .gap(px(8.0))
+                  .gap(ui::gap::WORD)
                   .items_center()
                   .child(div().text_color(palette.muted).child("Memory as"))
                   .child(self.switch(
@@ -309,13 +303,10 @@ impl Mako {
           TaskSort::Memory => "memory",
         };
         panel.child(
-          div()
-            .border_color(palette.grid)
-            .border_t_2()
-            .px(px(20.0))
-            .py(px(10.0))
+          row(palette)
+            .px(ui::gap::EDGE)
             .text_color(palette.muted)
-            .text_size(palette.text_size(18.0))
+            .text_size(ui::text::HINT)
             .child(format!("Showing {limit} of the processes, sorted by {sort}.")),
         )
       })
@@ -380,21 +371,14 @@ impl Mako {
     }
     div()
       .bg(palette.wash)
-      .border_b_2()
-      .border_color(palette.grid)
       .flex()
       .flex_wrap()
       .gap_x(px(28.0))
-      .gap_y(px(8.0))
+      .gap_y(ui::gap::WORD)
       .items_center()
-      .px(px(20.0))
-      .py(px(12.0))
-      .child(
-        div()
-          .text_color(palette.strong)
-          .text_size(palette.text_size(24.0))
-          .child(app.name().clone()),
-      )
+      .px(ui::gap::EDGE)
+      .py(ui::gap::ROW)
+      .child(panel_title(None, app.name().clone(), palette))
       .children(
         facts
           .into_iter()
@@ -402,7 +386,7 @@ impl Mako {
           .map(|(label, value)| {
             div()
               .flex()
-              .gap(px(8.0))
+              .gap(ui::gap::WORD)
               .child(div().text_color(palette.muted).child(label))
               .child(arrows(&value, palette.strong))
           }),
@@ -417,7 +401,6 @@ impl Mako {
               cx.notify();
             })
           })
-          .text_size(palette.text_size(18.0))
           .child("Close")
           .test_support(),
       )
@@ -451,37 +434,31 @@ impl Mako {
     let name = if task.flags.is_some() {
       let focus = &self.host_screen.app_focus[&task.name];
       let is_open = self.host_screen.details.get(host) == Some(&task.name);
-      let (ring, wash) = (palette.strong, palette.wash);
-      name
-        .id(SharedString::from(format!("app-{}", task.name)))
-        .aria_label(format!("Show the details of {}", task.name))
-        .aria_toggled(toggled(is_open))
-        .border_2()
-        .border_color(if is_open { palette.accent } else { palette.panel })
-        .cursor_pointer()
-        .focus_visible(move |style| style.border_color(ring))
-        .hover(move |style| style.bg(wash))
-        .ml(px(-10.0))
-        .on_click({
-          let (host, app) = (host.to_owned(), task.name);
-          cx.listener(move |this, _, _, cx| {
-            if this.host_screen.details.get(&host) == Some(&app) {
-              this.host_screen.details.remove(&host);
-            } else {
-              this.host_screen.details.insert(host.clone(), app.clone());
-            }
-            cx.notify();
-          })
+      line_toggle(
+        SharedString::from(format!("app-{}", task.name)),
+        format!("Show the details of {}", task.name),
+        is_open,
+        palette,
+      )
+      // Its name stands where the others do, and its ring beside that.
+      .ml(px(-10.0))
+      .on_click({
+        let (host, app) = (host.to_owned(), task.name);
+        cx.listener(move |this, _, _, cx| {
+          if this.host_screen.details.get(&host) == Some(&app) {
+            this.host_screen.details.remove(&host);
+          } else {
+            this.host_screen.details.insert(host.clone(), app.clone());
+          }
+          cx.notify();
         })
-        .px(px(8.0))
-        .py(px(4.0))
-        .role(Role::Button)
-        .tab_index(0)
-        .underline()
-        .when(is_open, |name| name.bg(wash))
-        .test_support()
-        .track_focus(focus)
-        .into_any_element()
+      })
+      .px(ui::gap::WORD)
+      .underline()
+      .child(name)
+      .test_support()
+      .track_focus(focus)
+      .into_any_element()
     } else {
       name.into_any_element()
     };

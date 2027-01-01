@@ -4,23 +4,12 @@ impl Mako {
   pub(super) fn gpu_panel(&self, host: &HostState, snapshot: &Snapshot, cx: &Context<Self>) -> Div {
     let palette = &self.palette;
     let busiest = snapshot.busiest_gpu();
-    let header = panel_header(palette)
-      .children(self.panel_heading(Panel::Gpu, snapshot, cx))
-      .child(
-        div()
-          .ml_auto()
-          .min_w(crate::widget::scaled(56.0))
-          .text_right()
-          .text_color(palette.muted)
-          .children(
-            busiest
-              .and_then(|gpu| gpu.temperature())
-              .map(|celsius| format::temperature(celsius, self.settings.temperature())),
-          ),
-      )
-      .when(!snapshot.gpus_pending(), |header| {
-        header.child(self.reading(busiest.map_or_else(|| "n/a".into(), |gpu| format::percent(gpu.usage()))))
-      });
+    let value = busiest.map_or_else(|| "n/a".into(), |gpu| format::percent(gpu.usage()));
+    let header = self.panel_head(
+      div().children(self.panel_heading(Panel::Gpu, snapshot, cx)),
+      busiest.and_then(|gpu| gpu.temperature()),
+      (!snapshot.gpus_pending()).then_some(value),
+    );
     if busiest.is_none() {
       let text = if snapshot.gpus_pending() {
         "Waiting for its first reading."
@@ -32,8 +21,9 @@ impl Mako {
         div()
           .id("gpu-empty")
           .aria_label(text)
-          .px(px(20.0))
-          .py(px(32.0))
+          .px(ui::gap::EDGE)
+          .pb(px(32.0))
+          .pt(ui::gap::WORD)
           .text_color(palette.muted)
           .child(text)
           .test_support(),
@@ -62,20 +52,14 @@ impl Mako {
       div()
         .flex()
         .flex_col()
-        .gap(px(6.0))
+        .gap(ui::gap::TIGHT)
         .child(gpu.name().to_owned())
         .children(meters)
     });
-    self.panel_box(Panel::Gpu, snapshot, cx).child(header).child(
-      div()
-        .flex()
-        .flex_auto()
-        .flex_col()
-        .gap(px(16.0))
-        .px(px(20.0))
-        .py(px(16.0))
-        .child(self.usage_chart(host, Panel::Gpu, Metric::Gpu, cx).test_support())
-        .children(cards),
-    )
+    self
+      .panel_box(Panel::Gpu, snapshot, cx)
+      .child(header)
+      .child(self.usage_chart(host, Panel::Gpu, Metric::Gpu, cx).test_support())
+      .child(under_graph().children(cards))
   }
 }

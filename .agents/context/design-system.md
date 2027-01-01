@@ -110,6 +110,8 @@ Each takes the palette last. `widget.rs` gives the older ones under their old na
 | `section::page_title(title, ..)`             | The title of a page                                                   |
 | `section::panel_header`                      | The head of a section, with a line under it                           |
 | `section::panel_title`                       | The icon and the title in a head                                      |
+| `section::graph_header`                      | The head of a section whose graph begins right under it, with no line |
+| `section::page_title`                        | The title of a page, such as the name of a host                       |
 | `section::piece(Piece::Top, ..)`             | One part of a section whose rows are drawn one by one                 |
 | `section::page_title(text, ..)`              | The title of a page                                                   |
 | `section::boxed(edge, ..)`                   | A box inside a section, with an edge in this color                    |
@@ -166,6 +168,8 @@ A `Line` in `crates/desktop/src/chart.rs` holds the readings of one line, and a 
   line of the grid, so leave out the lowest one. Say the whole scale to screen readers in a child of the graph.
 - **Pointer:** `pointer` is where the line at the pointer is, as a share of the width. Any graph can give it.
 - In a part with room at its sides, the graph takes `.mx(-ui::gap::EDGE)` to reach the edges of its box.
+- A graph with a head takes `section::graph_header`, and no margin between the two: its own top line parts them. What
+  stands under it has room at its sides, and the graph has none.
 - Whether a line gets its fill is decided in `chart` alone. No screen decides it.
 
 ### Tabs
@@ -216,7 +220,9 @@ that follows its corners and moves nothing, and a click on it leaves the focus w
 | `main_button(..)`                        | The one that does what the page or the form is for                  |
 | `button_of(kind, ..)`                    | One whose `Kind` changes. `Kind::Sure` asks for the second press    |
 | `marked(button, palette)`                | A button that is switched on, or that somebody should see           |
+| `dashed(button, edge)`                   | A plain button for what happens once, or brings back what is behind |
 | `toggle_button(id, label, is_on, ..)`    | A button that stays on or off                                       |
+| `line_toggle(id, label, is_on, ..)`      | A toggle as low as its line, such as an app in a list               |
 | `round_button(..)`, `gem_button(..)`     | A button with one icon or sign, or with the mark of a host          |
 | `card(id, label, palette)`               | A large button that says more than its name, as tall as its content |
 | `wrapping(button, scale)`                | Lets a long name of a button go on a second line                    |
@@ -231,11 +237,13 @@ that follows its corners and moves nothing, and a click on it leaves the focus w
 | `tag(text, palette)`                     | What sets a choice outside Mako. Put it under the hint of its row   |
 | `swatches(colors, palette)`              | Small samples of colors side by side, such as those of a theme      |
 | `window_button(part, icon, closes, ..)`  | The look of a window button. You set its size and its click         |
+| `room(name)`                             | The empty room of a button that comes and goes and moves nothing    |
 | `off(part, palette)`                     | The look of a part that is off. The pointer does nothing on it      |
 
 - The look of a button comes from its kind, never from `.bg(..)`: the color under the pointer would not fit. gpui also
   stops when a part gets a second `.hover(..)`.
 - `off` does not stop the keyboard. Give the part no click, and say `a11y_disabled`.
+- `Kind::Bare` is for what does not show now, such as a hidden panel. It has no fill, and a line goes through its name.
 - Use one main button for each form or question. A button that stands on every row is never a main one: use `marked`.
 
 ## When to add one

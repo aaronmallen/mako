@@ -7,7 +7,7 @@ use super::{
   icon::{Icon, LARGE, icon},
   text,
 };
-use crate::palette::Palette;
+use crate::{palette::Palette, widget::scaled};
 
 /// A part of a section whose rows are drawn one by one, such as a long log.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -37,14 +37,28 @@ pub fn dashed(palette: &Palette) -> Div {
   boxed(palette.line, palette).border_dashed().line_height(relative(1.4))
 }
 
+/// The head of a section whose graph or list begins right under it, so it has no line of its own. It is as tall without
+/// `choices` as with them.
+pub fn graph_header() -> Div {
+  div()
+    .flex()
+    .flex_wrap()
+    .gap_x(gap::ROW)
+    .gap_y(gap::WORD)
+    .items_center()
+    .min_h(scaled(68.0))
+    .px(gap::EDGE)
+    .py(gap::WORD)
+}
+
 /// A title in a size of the older design.
 pub fn heading(text: impl Into<SharedString>, size: f32, palette: &Palette) -> Div {
   bold(text.into(), palette).text_size(palette.text_size(size * 1.5))
 }
 
-/// The title of a page.
-pub fn page_title(title: impl Into<SharedString>, palette: &Palette) -> Div {
-  bold(title.into(), palette).text_size(text::PAGE_TITLE)
+/// The title of a page, such as the name of a host.
+pub fn page_title(text: impl Into<SharedString>, palette: &Palette) -> Div {
+  bold(text.into(), palette).text_size(text::PAGE_TITLE)
 }
 
 /// A section. gpui cuts to a rectangle, so a child that fills an edge of it needs round corners of its own.

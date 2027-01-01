@@ -73,16 +73,15 @@ impl Render for Dragged {
     let palette = &mako.palette;
     div()
       .bg(palette.wash)
-      .border_2()
-      .border_color(palette.accent)
       .flex()
-      .gap(px(10.0))
+      .gap(ui::gap::WORD)
       .items_center()
       .font(mako.fonts.text_font(palette.face.custom))
       .px(px(14.0))
-      .py(px(8.0))
+      .py(ui::gap::WORD)
+      .rounded(corner::FULL)
       .text_color(palette.accent_ink)
-      .text_size(palette.text_size(20.0))
+      .text_size(ui::text::BUTTON)
       .cursor(CursorStyle::ClosedHand)
       .child(icon(panel_icon(self.panel), LARGE, palette.accent_ink))
       .child(self.label)
@@ -168,7 +167,7 @@ impl Mako {
         .border_dashed()
         .rounded(corner::BOX)
         .p(px(4.))
-        .text_size(palette.text_size(19.0))
+        .text_size(ui::text::BUTTON)
         .map(|zone| {
           if accepted {
             zone

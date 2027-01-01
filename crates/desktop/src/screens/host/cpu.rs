@@ -1,9 +1,22 @@
 use super::*;
 
+/// From the edge of a core to its name: its ring and the space inside that.
+const CORE_SIDE: Pixels = px(6.0);
+/// The least width of a core.
+const CORE_WIDTH: f32 = 116.0;
+/// The most cores beside each other.
+const MOST_COLUMNS: f32 = 8.0;
+/// The least width of a panel whose title, choices and values stand on one line.
+const ONE_LINE: f32 = 480.0;
+
 impl Mako {
   pub(super) fn cpu_panel(&self, host: &HostState, snapshot: &Snapshot, width: f32, cx: &Context<Self>) -> Div {
     let palette = &self.palette;
-    let columns = ((width - 24.0) / (170.0 * self.width_scale())).floor().clamp(1.0, 8.0) as u16;
+    let scale = self.width_scale();
+    // The columns reach from edge to edge, with a gap between two. In a wide panel the bars need more than the least.
+    let gap = f32::from(ui::gap::ROW);
+    let room = width - 2.0 * f32::from(ui::gap::EDGE - CORE_SIDE) + gap;
+    let columns = (room / (CORE_WIDTH * scale + gap)).floor().clamp(1.0, MOST_COLUMNS) as u16;
     let load = match snapshot.load() {
       Some([one, five, fifteen]) => parts(
         [
@@ -76,20 +89,7 @@ impl Mako {
       } else {
         CpuGraph::Core(core)
       };
-      let (ring, wash) = (palette.strong, palette.wash);
-      div()
-        .id(("core", core))
-        .aria_label(format!("Graph core {core}"))
-        .aria_toggled(toggled(is_shown))
-        .border_2()
-        .border_color(if is_shown { palette.accent } else { palette.panel })
-        .cursor_pointer()
-        .flex()
-        .focus_visible(move |style| style.border_color(ring))
-        .gap(px(8.0))
-        .hover(move |style| style.bg(wash))
-        .items_center()
-        .min_h(px(32.0 * self.text_scale.max(1.0)))
+      line_toggle(("core", core), format!("Graph core {core}"), is_shown, palette)
         .on_click({
           let set_graph = set_graph.clone();
           cx.listener(move |this, _, _, cx| {
@@ -97,10 +97,7 @@ impl Mako {
             cx.notify();
           })
         })
-        .px(px(4.0))
-        .role(Role::Button)
-        .tab_index(0)
-        .when(is_shown, |core| core.bg(wash))
+        .px(ui::gap::TIGHT)
         .child(
           div()
             .min_w(self.palette.text_width(30.0))
@@ -116,59 +113,53 @@ impl Mako {
         )
         .test_support()
     };
+    let switch = (!cores.is_empty()).then(|| {
+      let choices = [("Total", CpuGraph::Total), ("Busiest core", CpuGraph::Busiest)];
+      self.switch("CPU graph", graph, &choices, set_graph.clone(), cx)
+    });
+    let model = host.host().cpu_name().clone();
+    let model = model.map(|name| div().max_w_full().text_color(palette.muted).child(name));
+    let name = div().children(self.panel_heading(Panel::Cpu, snapshot, cx));
+    let (name, below) = if width >= ONE_LINE * scale {
+      (name.children(switch).children(model), None)
+    } else {
+      let below = div().flex().flex_wrap().gap(ui::gap::WORD).w_full();
+      (name, Some(below.children(model).children(switch)))
+    };
+    let head = self.panel_head(name, snapshot.cpu_temperature(), Some(format::percent(snapshot.cpu())));
+    let words = if cores.is_empty() {
+      muted("This host does not report each core over SSH.".into())
+    } else {
+      caption
+    };
     self
       .panel_box(Panel::Cpu, snapshot, cx)
+      .child(head.children(below))
+      .child(chart.test_support())
       .child(
-        panel_header(palette)
-          .children(self.panel_heading(Panel::Cpu, snapshot, cx))
-          .children(host.host().cpu_name().clone().map(|name| {
-            div()
-              .max_w_full()
-              .whitespace_normal()
-              .text_color(palette.muted)
-              .child(name)
-          }))
-          .when(!cores.is_empty(), |header| {
-            let choices = [("Total", CpuGraph::Total), ("Busiest core", CpuGraph::Busiest)];
-            header.child(self.switch("CPU graph", graph, &choices, set_graph.clone(), cx))
-          })
-          .child(
-            div().ml_auto().text_color(palette.muted).children(
-              snapshot
-                .cpu_temperature()
-                .map(|celsius| format::temperature(celsius, self.settings.temperature()))
-                // Room for one more digit, so that a hot CPU does not break the line.
-                .map(|text| div().min_w(palette.text_width(56.0)).text_right().child(text)),
-            ),
-          )
-          .child(self.reading(format::percent(snapshot.cpu()))),
-      )
-      .child(
-        div()
-          .flex()
-          .flex_auto()
-          .flex_col()
-          .gap(px(16.0))
-          .px(px(20.0))
-          .py(px(16.0))
-          .child(chart.test_support())
-          .child(if cores.is_empty() {
-            muted("This host does not report each core over SSH.".into())
-          } else {
-            caption
-          })
-          .when(!cores.is_empty(), |body| {
+        under_graph()
+          .when(!cores.is_empty(), |under| {
             let cores = cores.iter().enumerate().map(|(index, percent)| core(index, *percent));
-            body.child(
+            under.child(
               div()
-                .gap_x(px(12.0))
-                .gap_y(px(2.0))
+                .gap_x(ui::gap::ROW)
                 .grid()
                 .grid_cols(columns)
+                .mx(-CORE_SIDE)
                 .children(cores),
             )
           })
-          .child(load),
+          .child(
+            div()
+              .flex()
+              .flex_wrap()
+              .gap_x(ui::gap::SECTION)
+              .gap_y(ui::gap::TIGHT)
+              .justify_between()
+              .text_size(ui::text::HINT)
+              .child(words)
+              .child(load),
+          ),
       )
   }
 }

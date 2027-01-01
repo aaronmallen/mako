@@ -15,11 +15,8 @@ use std::{
 use gpui_kit::{
   App, AppContext, Bounds, Context, Div, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement,
   MouseMoveEvent, ParentElement, Pixels, Rgba, Role, ScrollHandle, SharedString, Size, Stateful,
-  StatefulInteractiveElement, Styled, TestSupportExt, Window, canvas,
-  component::{input::InputState, tooltip::Tooltip},
-  div,
-  prelude::FluentBuilder,
-  px, relative,
+  StatefulInteractiveElement, Styled, TestSupportExt, Window, canvas, component::input::InputState, div,
+  prelude::FluentBuilder, px, relative,
 };
 use mako_config::{DiskScale, GraphSmoothing, Host, Layout, NetworkScale, Panel, SourceType};
 use mako_model::{
@@ -32,7 +29,7 @@ use super::{
   Order, Screen,
   agent_update::is_refused,
   approval::Place,
-  overview::{self, cell, row},
+  overview,
   sizing::{self, EdgeRow},
 };
 use crate::{
@@ -43,19 +40,26 @@ use crate::{
   scroll,
   tip::{Mark, Pointer, Values, tip},
   ui::{
-    self, button, choice, count,
+    self, Kind,
+    bar::{bar, meter},
+    button, button_of, choice, count, dashed,
+    empty::empty,
     field::text_input,
     graph::{Look, graph},
     icon::{self, Icon, LARGE, dot, icon},
-    marked, round_button,
+    line_toggle, marked, round_button,
+    section::{boxed, graph_header, page_title, panel, panel_title},
+    signs::{arrows, parts},
+    table::{cell, head, row},
     tabs::{self, Tab, landing, pill, pills},
-    toggled,
   },
-  widget::{arrows, bar, heading, meter, panel, panel_header, panel_title, parts},
+  widget::scaled,
 };
 
 /// The least height of a graph. It grows with the tallest panel of its row.
-const CHART_HEIGHT: f32 = 120.0;
+const CHART_HEIGHT: f32 = 240.0;
+/// The height of the graph of the latency, which has no panel of its own.
+const LATENCY_HEIGHT: f32 = 80.0;
 /// The least height of a graph in a row with a height of its own.
 const LEAST_CHART: f32 = 60.0;
 const LIVE_GAP: i64 = 15_000;
@@ -342,8 +346,8 @@ impl Mako {
     let title = div()
       .flex()
       .flex_wrap()
-      .gap_x(px(12.0))
-      .gap_y(px(12.0))
+      .gap_x(ui::gap::WORD)
+      .gap_y(ui::gap::ROW)
       .items_center()
       .child(
         button("back", back, &palette)
@@ -360,7 +364,7 @@ impl Mako {
         },
       ))
       .child(
-        heading(name.clone(), 18.0, &palette)
+        page_title(name.clone(), &palette)
           .id("host-name")
           .max_w_full()
           .aria_label(name.to_owned())
@@ -370,7 +374,13 @@ impl Mako {
           .track_focus(&self.host_screen.name_focus),
       )
       .child(self.source_badge(host))
-      .child(div().text_color(palette.muted).max_w_full().children(meta))
+      .child(
+        div()
+          .max_w_full()
+          .text_color(palette.muted)
+          .text_size(ui::text::HINT)
+          .children(meta),
+      )
       .child(
         div()
           .flex()
@@ -379,41 +389,11 @@ impl Mako {
           .items_center()
           .gap(ui::gap::WORD)
           .child(self.docs_switch(cx))
-          .when(self.host_screen.layout.is_none(), |row| {
+          .child(if self.host_screen.layout.is_some() {
+            self.reset_button(name, cx).into_any_element()
+          } else {
             // The button keeps its room, so that it moves no panel when it comes.
-            row.child(ui::room("Reset layout").px(px(12.0)).text_size(palette.text_size(18.0)))
-          })
-          .when(self.host_screen.layout.is_some(), |row| {
-            let hint = format!("Puts the panels of {name} back in the order and the sizes Mako starts with");
-            row.child(
-              button("reset-host-layout", "Reset layout", &palette)
-                .border_color(palette.line)
-                .border_dashed()
-                .px(px(12.0))
-                .text_size(palette.text_size(18.0))
-                .active(move |style| style.bg(palette.accent).text_color(palette.on_accent))
-                .tooltip(move |window, cx| Tooltip::new(hint.clone()).build(window, cx))
-                .on_click(cx.listener(|this, event: &gpui_kit::ClickEvent, window, cx| {
-                  let Screen::Host(name) = &this.screen else { return };
-                  let screen = &mut this.host_screen;
-                  match this.monitor.change_layout(name, &screen.panels, |_| None) {
-                    Ok(()) => {
-                      this.sizing.drop_change();
-                      screen.layout = None;
-                      screen.reset_layout = true;
-                      screen.hover = None;
-                      if event.is_keyboard() {
-                        window.focus(&screen.name_focus, cx);
-                      }
-                    }
-                    Err(error) => this.error = Some(format!("The settings were not saved: {error}").into()),
-                  }
-                  cx.notify();
-                }))
-                .child("Reset layout")
-                .test_support()
-                .track_focus(&self.host_screen.reset_focus),
-            )
+            ui::room("Reset layout").into_any_element()
           }),
       )
       .when(
@@ -437,7 +417,7 @@ impl Mako {
     div()
       .flex()
       .flex_col()
-      .gap(px(24.0))
+      .gap(ui::gap::SECTION)
       .child(title)
       .when(!description.is_empty(), |page| {
         page.child(
@@ -628,35 +608,19 @@ impl Mako {
       (_, SourceType::TrueNas) => "Mako will read the history TrueNAS kept once it reconnects.",
     };
     let body = format!("{}{promise}", seen.unwrap_or_default());
-    panel(palette)
-      .id("absence")
-      .aria_label(format!("{title}. {body}"))
-      .gap(px(12.0))
+    let words = empty("absence", title, body, palette)
       .items_center()
-      .px(px(24.0))
+      .max_w(palette.text_width(720.0))
       .py(px(48.0))
       .text_center()
-      .child(heading(title.to_owned(), 15.0, palette))
-      .child(
-        div()
-          .max_w(self.palette.text_width(560.0))
-          .text_color(palette.muted)
-          .child(body),
-      )
-      .children(reason.map(|reason| {
-        div()
-          .max_w(self.palette.text_width(720.0))
-          .text_color(palette.warn)
-          .child(reason)
-      }))
+      .children(reason.map(|reason| div().max_w_full().text_color(palette.warn).child(reason)))
       .child(
         button("read-docs", "Read its docs", palette)
-          .mt(px(8.0))
           .on_click(cx.listener(|this, _, window, cx| this.show_docs(true, window, cx)))
           .child("Read its docs")
           .test_support(),
-      )
-      .test_support()
+      );
+    panel(palette).items_center().child(words.test_support())
   }
 
   /// The rows of a host that nobody arranged.
@@ -712,7 +676,7 @@ impl Mako {
     let drawn = area.get();
     let frame = Frame {
       grid: palette.grid,
-      height: if latency { 80.0 } else { CHART_HEIGHT },
+      height: if latency { LATENCY_HEIGHT } else { CHART_HEIGHT },
       rows: 2,
     };
     let span = (self.captured_at - LIVE_WINDOW_MS, self.captured_at);
@@ -753,8 +717,6 @@ impl Mako {
       values: Vec::new(),
     };
     graph(SharedString::from(id), drawn_lines, look, area, palette)
-      // The graph runs to both edges of its box.
-      .mx(-ui::gap::EDGE)
       .when(latency, |graph| {
         graph
           .flex_none()
@@ -824,17 +786,17 @@ impl Mako {
       let label = panel_name(panel, Some(snapshot));
       let has_title = self.settings.graph_titles();
       let title = if has_title {
-        panel_title(Some(panel_icon(panel)), label, &self.palette)
+        // As tall as a button, so that it keeps its place when the buttons go to a second line.
+        panel_title(Some(panel_icon(panel)), label, &self.palette).min_h(scaled(44.0))
       } else {
-        // The icon alone is easy to press, and takes the room of a line of text.
+        // The icon alone is easy to press.
         div()
           .flex()
           .flex_none()
           .items_center()
           .justify_center()
           .mx(px(-11.0))
-          .my(px(-8.0))
-          .size(crate::widget::scaled(44.0))
+          .size(scaled(44.0))
           .child(icon(panel_icon(panel), LARGE, self.palette.accent_ink))
       };
       let title = title
@@ -849,9 +811,39 @@ impl Mako {
       self
         .panel_handle(title, panel, label, cx)
         .hover(move |style| style.bg(wash))
-        .tooltip(move |window, cx| Tooltip::new(hint.clone()).build(window, cx))
+        .tooltip(ui::tooltip(hint, &self.palette))
         .test_support()
     })
+  }
+
+  /// The head of a panel with a graph: what belongs to its name, and its values at the right of the first line.
+  fn panel_head(&self, name: Div, temperature: Option<f64>, value: Option<String>) -> Div {
+    let palette = &self.palette;
+    let temperature = temperature.map(|celsius| format::temperature(celsius, self.settings.temperature()));
+    graph_header()
+      .items_start()
+      .child(
+        name
+          .flex()
+          .flex_1()
+          .flex_wrap()
+          .gap_x(ui::gap::ROW)
+          .gap_y(ui::gap::WORD)
+          .items_center()
+          .min_h(scaled(52.0))
+          .min_w(px(0.0)),
+      )
+      .child(
+        div()
+          .flex()
+          .flex_none()
+          .gap(ui::gap::ROW)
+          .items_center()
+          .min_h(scaled(52.0))
+          .text_color(palette.muted)
+          .children(temperature)
+          .children(value.map(|value| self.reading(value))),
+      )
   }
 
   fn panel_toggles(&self, snapshot: Option<&Snapshot>, cx: &Context<Self>) -> Div {
@@ -860,7 +852,7 @@ impl Mako {
     div()
       .flex()
       .flex_wrap()
-      .gap(px(4.0))
+      .gap(ui::gap::TIGHT)
       .ml_auto()
       .children(
         Panel::ALL
@@ -878,24 +870,22 @@ impl Mako {
               ("hidden", "Show it")
             };
             let label = format!("{} {name}", index + 1);
-            button(("panel", index), format!("{label}, {state}"), palette)
-              .tooltip(move |window, cx| Tooltip::new(tip).build(window, cx))
+            let kind = if is_open { Kind::Plain } else { Kind::Bare };
+            button_of(kind, ("panel", index), format!("{label}, {state}"), palette)
+              .tooltip(ui::tooltip(tip, palette))
               .on_click(cx.listener(move |this, _, window, cx| {
                 this.toggle_panel(panel, window, cx);
                 cx.notify();
               }))
-              .px(px(8.0))
-              .text_size(palette.text_size(18.0))
+              // All six stand on one line with the name of a host in a window of 1360 pixels.
+              .px(ui::gap::WORD)
               .map(|toggle| {
                 if behind {
-                  toggle.border_dashed().border_color(palette.accent)
+                  dashed(toggle, palette.accent)
                 } else if is_open {
                   marked(toggle, palette)
                 } else {
                   toggle
-                    .bg(gpui_kit::transparent_black())
-                    .line_through()
-                    .text_color(palette.muted)
                 }
               })
               .child(label)
@@ -909,18 +899,16 @@ impl Mako {
     let columns = self.host_columns(window);
     let screen = &self.host_screen;
     if screen.panels.is_empty() {
-      return div()
-        .border_2()
+      return boxed(self.palette.line, &self.palette)
         .border_dashed()
-        .border_color(self.palette.line)
-        .text_color(self.palette.muted)
-        .text_center()
-        .px(px(20.0))
+        .items_center()
         .py(px(32.0))
+        .text_center()
+        .text_color(self.palette.muted)
         .child("All six panels are hidden. Press 1 to 6 to bring one back.");
     }
     let layout = self.sizing.apply(self.host_layout());
-    let mut rows = div().flex().flex_col().gap(px(24.0));
+    let mut rows = div().flex().flex_col().gap(ui::gap::SECTION);
     for (at, row) in layout.rows().iter().enumerate() {
       let visible = screen.visible(row);
       let names: Vec<_> = visible.iter().map(|open| panel_name(*open, Some(snapshot))).collect();
@@ -956,7 +944,7 @@ impl Mako {
         let boxes = self.sizing.boxes.clone();
         let line = div()
           .flex()
-          .gap(px(24.0))
+          .gap(ui::gap::SECTION)
           .on_children_prepainted(move |bounds, _, _| {
             let sizes = bounds.iter().map(|bounds| bounds.size).enumerate();
             let sizes = sizes.map(|(place, size)| ((at, first + place), size));
@@ -996,13 +984,51 @@ impl Mako {
     rows
   }
 
+  /// A rate with its name, in the head of a panel.
+  fn rate(&self, name: &'static str, value: String) -> Div {
+    div()
+      .flex()
+      .gap(ui::gap::TIGHT)
+      .items_baseline()
+      .child(arrows(name, self.palette.muted).text_size(ui::text::HINT))
+      .child(self.reading(value).min_w(self.palette.text_width(94.0)))
+  }
+
   fn reading(&self, text: String) -> Div {
     div()
       .min_w(self.palette.text_width(56.0))
       .text_color(self.palette.strong)
       .text_right()
-      .text_size(self.palette.text_size(26.0))
+      .text_size(ui::text::FIGURE)
       .child(text)
+  }
+
+  /// Puts the panels of the shown host back in their first order and size.
+  fn reset_button(&self, name: &str, cx: &Context<Self>) -> impl IntoElement + use<> {
+    let palette = &self.palette;
+    let hint = format!("Puts the panels of {name} back in the order and the sizes Mako starts with");
+    dashed(button("reset-host-layout", "Reset layout", palette), palette.line)
+      .tooltip(ui::tooltip(hint, palette))
+      .on_click(cx.listener(|this, event: &gpui_kit::ClickEvent, window, cx| {
+        let Screen::Host(name) = &this.screen else { return };
+        let screen = &mut this.host_screen;
+        match this.monitor.change_layout(name, &screen.panels, |_| None) {
+          Ok(()) => {
+            this.sizing.drop_change();
+            screen.layout = None;
+            screen.reset_layout = true;
+            screen.hover = None;
+            if event.is_keyboard() {
+              window.focus(&screen.name_focus, cx);
+            }
+          }
+          Err(error) => this.error = Some(format!("The settings were not saved: {error}").into()),
+        }
+        cx.notify();
+      }))
+      .child("Reset layout")
+      .test_support()
+      .track_focus(&self.host_screen.reset_focus)
   }
 
   fn size(&self, bytes: u64) -> String {
@@ -1085,6 +1111,7 @@ impl Mako {
     Series {
       color: self.palette.gem(host.host().color()),
       dashed: false,
+      filled: true,
       name,
       text: Box::new(format::percent),
       top: 100.0,
@@ -1102,6 +1129,7 @@ impl Mako {
 struct Series {
   color: Rgba,
   dashed: bool,
+  filled: bool,
   name: &'static str,
   text: Box<dyn Fn(f64) -> String>,
   top: f64,
@@ -1114,13 +1142,20 @@ impl Series {
     self
   }
 
+  /// Fills the room under the line.
+  fn filled(mut self) -> Self {
+    self.filled = true;
+    self
+  }
+
   fn line(&self, span: (i64, i64), smoothing: GraphSmoothing, is_latency: bool) -> Line {
     if is_latency {
       return Line::latency(&self.values, span, self.top, LIVE_GAP, self.color, smoothing, true);
     }
     let values = self.values.iter().copied();
     let line = Line::new(values, span, self.top, LIVE_GAP, self.color, smoothing).live();
-    if self.dashed { line.dashed() } else { line }
+    let line = if self.dashed { line.dashed() } else { line };
+    if self.filled { line.filled() } else { line }
   }
 
   /// The value nearest to a moment, unless the line has a gap there or that reading has no value. Its mark stands on the
@@ -1204,6 +1239,17 @@ fn storage_title(snapshot: Option<&Snapshot>) -> &'static str {
   }
 }
 
+/// The part of a panel that stands under its graph.
+fn under_graph() -> Div {
+  div()
+    .flex()
+    .flex_col()
+    .gap(ui::gap::ROW)
+    .pb(ui::gap::GROUP)
+    .pt(ui::gap::ROW)
+    .px(ui::gap::EDGE)
+}
+
 #[cfg(test)]
 mod tests {
   use super::*;
@@ -1220,6 +1266,7 @@ mod tests {
         Series {
           color: gpui_kit::rgb(0),
           dashed: false,
+          filled: false,
           name: "Down",
           text: Box::new(format::rate),
           top,
