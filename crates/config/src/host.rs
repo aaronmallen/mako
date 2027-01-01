@@ -347,7 +347,8 @@ mod tests {
 
       #[test]
       fn it_makes_the_same_one_from_a_name_when_the_file_has_none() {
-        assert_eq!(read("pi").id(), read("pi").id());
+        // Other programs and older settings know the host by this one, so it can never change.
+        assert_eq!(read("pi").id().to_string(), "08d53f07b5755532");
         assert_ne!(read("pi").id(), read("berry").id());
       }
     }
