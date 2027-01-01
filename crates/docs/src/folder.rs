@@ -1253,6 +1253,23 @@ mod tests {
       }
 
       #[test]
+      fn it_finds_the_docs_that_stand_where_the_file_of_the_lab_goes() {
+        for folder in ["lab-log.md", "lab-log.md (2)"] {
+          let shared = tempfile::tempdir().unwrap();
+          let mut old = Mako::new(shared.path());
+          old.sync("old", "6.1", 1, true).unwrap();
+          fs::rename(shared.path().join("old"), shared.path().join(folder)).unwrap();
+          assert_eq!(look_into(shared.path(), &["Lab-log.md"]), Ok(Holds::Docs(1)));
+          let mut mako = Mako::new(shared.path());
+          let question = Ok(Spot::Question(folder.into()));
+          assert_eq!(mako.sync("lab-log.md", "6.1", 1, true), question);
+          mako.record("lab-log.md").answer(Answer::Use);
+          assert_eq!(mako.sync("lab-log.md", "6.1", 1, true), ready(folder));
+          assert_eq!(names(shared.path()), [folder]);
+        }
+      }
+
+      #[test]
       fn it_finishes_a_rename_once_the_folder_is_back() {
         let shared = tempfile::tempdir().unwrap();
         let (docs, away) = (shared.path().join("docs"), shared.path().join("away"));
@@ -1284,23 +1301,6 @@ mod tests {
         assert_eq!(second.sync("pi", "6.2", 3, false), ready("berry"));
         assert_eq!(names(shared.path()), ["berry"]);
         assert!(read(shared.path(), "berry").starts_with("# berry\n"));
-      }
-
-      #[test]
-      fn it_finds_the_docs_that_stand_where_the_file_of_the_lab_goes() {
-        for folder in ["lab-log.md", "lab-log.md (2)"] {
-          let shared = tempfile::tempdir().unwrap();
-          let mut old = Mako::new(shared.path());
-          old.sync("old", "6.1", 1, true).unwrap();
-          fs::rename(shared.path().join("old"), shared.path().join(folder)).unwrap();
-          assert_eq!(look_into(shared.path(), &["Lab-log.md"]), Ok(Holds::Docs(1)));
-          let mut mako = Mako::new(shared.path());
-          let question = Ok(Spot::Question(folder.into()));
-          assert_eq!(mako.sync("lab-log.md", "6.1", 1, true), question);
-          mako.record("lab-log.md").answer(Answer::Use);
-          assert_eq!(mako.sync("lab-log.md", "6.1", 1, true), ready(folder));
-          assert_eq!(names(shared.path()), [folder]);
-        }
       }
 
       #[test]
