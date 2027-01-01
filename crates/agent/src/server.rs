@@ -627,12 +627,12 @@ mod tests {
       }
 
       /// Waits until somebody reads the host at these times alone, in milliseconds. The readers are threads, which know
-      /// nothing of the clock of a test.
-      fn wait_for_paces(&self, paces: &[u128]) {
+      /// nothing of the clock of a test. The agent goes on meanwhile, and a paused clock stands still.
+      async fn wait_for_paces(&self, paces: &[u128]) {
         let start = std::time::Instant::now();
         while self.samples.paces() != paces {
           assert!(start.elapsed() < LIMIT, "{:?}", self.samples.paces());
-          std::thread::sleep(Duration::from_millis(10));
+          deliver().await;
         }
       }
 
@@ -668,6 +668,12 @@ mod tests {
         self.log.push(at, host(version)).unwrap();
         self.latest.send_replace(Latest::of(&self.log));
       }
+    }
+
+    /// Gives the sockets a moment to deliver. A paused clock stands still meanwhile, as it does for every blocking task.
+    async fn deliver() {
+      let moment = || std::thread::sleep(Duration::from_millis(5));
+      tokio::task::spawn_blocking(moment).await.unwrap();
     }
 
     /// Opens a connection to what shows this certificate.
@@ -727,13 +733,13 @@ mod tests {
       }
     }
 
-    /// Lets this many seconds pass for a client that takes all that comes and answers no ping. It returns whether the agent
-    /// kept the connection. Snapshots come by the real clock, so on a slow computer they would fill the connection of a
+    /// Waits for an event while a client takes all that comes and answers no ping. It returns whether the agent kept the
+    /// connection until then. Snapshots come by the real clock, so on a slow computer they would fill the connection of a
     /// client that takes nothing, and the agent would give up on that.
-    async fn hold(socket: &mut Client, seconds: u64) -> bool {
+    async fn hold(socket: &mut Client, event: impl Future<Output = ()>) -> bool {
       let mut nowhere = tokio::io::sink();
       tokio::select! {
-        () = pass(seconds) => true,
+        () = event => true,
         _ = tokio::io::copy(socket.get_mut(), &mut nowhere) => false,
       }
     }
@@ -747,10 +753,7 @@ mod tests {
     /// Lets this many seconds pass on a clock that stands still otherwise.
     async fn pass(seconds: u64) {
       for _ in 0..seconds * 4 {
-        // The clock stands still while a blocking task runs, which gives the sockets time to deliver.
-        tokio::task::spawn_blocking(|| std::thread::sleep(Duration::from_millis(5)))
-          .await
-          .unwrap();
+        deliver().await;
         tokio::time::advance(Duration::from_millis(250)).await;
       }
     }
@@ -2505,17 +2508,17 @@ mod tests {
       let agent = Agent::start_here();
       let mut socket = agent.stream_at(1000).await;
       tokio::time::pause();
-      assert!(hold(&mut socket, 30).await);
+      assert!(hold(&mut socket, pass(30)).await);
       say(&mut socket, r#"{"type":"pace","interval_ms":200}"#).await;
-      assert!(hold(&mut socket, 19).await);
-      agent.wait_for_paces(&[200]);
+      assert!(hold(&mut socket, agent.wait_for_paces(&[200])).await);
+      assert!(hold(&mut socket, pass(19)).await);
       say(&mut socket, r#"{"type":"pace","interval_ms":1000}"#).await;
-      assert!(hold(&mut socket, 40).await);
+      assert!(hold(&mut socket, agent.wait_for_paces(&[])).await);
+      assert!(hold(&mut socket, pass(40)).await);
       say(&mut socket, r#"{"type":"pace","interval_ms":200}"#).await;
-      assert!(hold(&mut socket, 1).await);
-      agent.wait_for_paces(&[200]);
-      assert!(!hold(&mut socket, 29).await);
-      agent.wait_for_paces(&[]);
+      assert!(hold(&mut socket, agent.wait_for_paces(&[200])).await);
+      assert!(!hold(&mut socket, pass(29)).await);
+      agent.wait_for_paces(&[]).await;
     }
 
     #[tokio::test]
@@ -2533,37 +2536,39 @@ mod tests {
 
     #[tokio::test]
     async fn it_ends_a_fast_stream_that_says_nothing_and_no_other() {
-      let agent = Agent::start_here();
-      // This one holds its connection and never reads.
-      let _mute = agent.stream_at(200).await;
-      let mut slow = agent.stream_at(1000).await;
-      let mut listener = agent.stream_at(100).await;
-      let (tell, mut told) = watch::channel(0);
-      let listening = tokio::spawn(async move {
-        while let Some(Ok(message)) = listener.next().await {
-          if message.is_text() {
-            tell.send_modify(|count| *count += 1);
+      /// Reads a stream and answers its pings, and counts the snapshots and the pings.
+      fn listen(mut socket: Client) -> (tokio::task::JoinHandle<()>, watch::Receiver<(u32, u32)>) {
+        let (tell, told) = watch::channel((0, 0));
+        let listening = tokio::spawn(async move {
+          while let Some(Ok(message)) = socket.next().await {
+            tell.send_modify(|(snapshots, pings)| {
+              *snapshots += u32::from(message.is_text());
+              *pings += u32::from(message.is_ping());
+            });
           }
-        }
-      });
+        });
+        (listening, told)
+      }
+
+      let agent = Agent::start_here();
+      let mut mute = agent.stream_at(200).await;
+      let (slow, mut of_slow) = listen(agent.stream_at(1000).await);
+      let (fast, mut of_fast) = listen(agent.stream_at(100).await);
       tokio::time::pause();
-      pass(19).await;
-      assert_eq!(agent.samples.paces(), [100, 200]);
-      pass(10).await;
-      agent.wait_for_paces(&[100]);
+      assert!(hold(&mut mute, agent.wait_for_paces(&[100, 200])).await);
+      assert!(hold(&mut mute, pass(19)).await);
+      assert!(!hold(&mut mute, pass(10)).await);
+      agent.wait_for_paces(&[100]).await;
       pass(40).await;
       tokio::time::resume();
-      assert!(!listening.is_finished());
-      told.mark_unchanged();
-      timeout(LIMIT, told.changed()).await.unwrap().unwrap();
-      // It was never asked for a sign of life.
-      loop {
-        match timeout(LIMIT, slow.next()).await.unwrap().unwrap().unwrap() {
-          Message::Text(text) if text.contains("snapshot") => break,
-          Message::Text(_) => {}
-          other => panic!("{other:?}"),
-        }
+      for told in [&mut of_slow, &mut of_fast] {
+        let (snapshots, _) = *told.borrow_and_update();
+        let goes_on = told.wait_for(|(now, _)| *now > snapshots);
+        drop(timeout(LIMIT, goes_on).await.unwrap().unwrap());
       }
+      assert!(!slow.is_finished() && !fast.is_finished());
+      assert_eq!(of_slow.borrow().1, 0);
+      assert!(of_fast.borrow().1 > 0);
     }
 
     #[tokio::test]
@@ -2605,10 +2610,10 @@ mod tests {
       let agent = Agent::start_here();
       let mut socket = agent.stream_at(200).await;
       tokio::time::pause();
-      assert!(hold(&mut socket, 1).await);
+      assert!(hold(&mut socket, agent.wait_for_paces(&[200])).await);
       tokio::time::advance(Duration::from_secs(60)).await;
-      assert!(hold(&mut socket, 1).await);
-      assert!(!hold(&mut socket, 29).await);
+      assert!(hold(&mut socket, pass(1)).await);
+      assert!(!hold(&mut socket, pass(29)).await);
     }
 
     #[tokio::test]
