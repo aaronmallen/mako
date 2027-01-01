@@ -114,6 +114,16 @@ mod tests {
       }
 
       #[test]
+      fn it_leaves_a_damaged_file_as_it_is() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join(FILE);
+        let saved = &include_bytes!("../tests-data/identity-26.12.1.json")[..100];
+        std::fs::write(&file, saved).unwrap();
+        assert!(matches!(Identity::load(folder.path()), Err(Error::Damaged(_))));
+        assert_eq!(std::fs::read(&file).unwrap(), saved);
+      }
+
+      #[test]
       fn it_reads_a_file_from_the_first_release() {
         let folder = tempfile::tempdir().unwrap();
         let saved = include_bytes!("../tests-data/identity-26.12.1.json");
