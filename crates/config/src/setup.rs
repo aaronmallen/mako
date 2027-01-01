@@ -836,7 +836,12 @@ mod tests {
             ("GRAPH_SIZES", "graph_sizes"),
             ("GRAPHS", "graph_sizes overview"),
           ] {
-            let child = std::process::Command::new(std::env::current_exe().unwrap())
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+            // A variable of the shell would be kept too.
+            for (name, _) in std::env::vars_os().filter(|(name, _)| name.to_string_lossy().starts_with("MAKO_")) {
+              child.env_remove(name);
+            }
+            let child = child
               .args(["--exact", std::thread::current().name().unwrap()])
               .env(CHILD, kept)
               .env(format!("MAKO_{name}"), "1")
