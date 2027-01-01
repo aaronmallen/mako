@@ -1,9 +1,10 @@
+# What runs this says with `within` how long a program may take.
 if command -v nvidia-smi >/dev/null 2>&1; then
-  { nvidia-smi --query-gpu=name,utilization.gpu,temperature.gpu,memory.used,memory.total,fan.speed,power.draw,power.limit \
+  { within nvidia-smi --query-gpu=name,utilization.gpu,temperature.gpu,memory.used,memory.total,fan.speed,power.draw,power.limit \
     --format=csv,noheader,nounits 2>/dev/null || echo '@@ failed'; } | sed 's/^/nvidia /'
 fi
 if [ "$(uname -s)" = Darwin ]; then
-  ioreg -r -c IOAccelerator -d 1 -w 0 | grep '"PerformanceStatistics"' | sed 's/^ */apple /'
+  within ioreg -r -c IOAccelerator -d 1 -w 0 | grep -e '"PerformanceStatistics"' -e '^@@ late' | sed 's/^ */apple /'
 else
   for device in /sys/class/drm/card[0-9] /sys/class/drm/card[0-9][0-9]; do
     device="$device/device"

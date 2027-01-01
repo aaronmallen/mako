@@ -353,7 +353,9 @@ fn gpu_command() -> Command {
   {
     use std::os::unix::process::CommandExt;
     let mut command = Command::new("sh");
-    command.args(["-c", gpu::SCRIPT]).process_group(0);
+    // `run` ends all of it when it takes too long.
+    let script = format!("within() {{ \"$@\"; }}\n{}", gpu::SCRIPT);
+    command.args(["-c", &script]).process_group(0);
     command
   }
 }

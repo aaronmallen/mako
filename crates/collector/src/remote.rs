@@ -256,15 +256,7 @@ impl Parser {
 /// the most, so a caller that reads none can leave it out.
 pub fn script(has_processes: bool) -> String {
   let processes = if has_processes { "yes" } else { "no" };
-  // On this computer something else ends a program that hangs.
-  let gpus = gpu::SCRIPT
-    .replace("nvidia-smi --query", "within nvidia-smi --query")
-    .replace("ioreg -r", "within ioreg -r")
-    .replace(
-      "grep '\"PerformanceStatistics\"'",
-      "grep -e '\"PerformanceStatistics\"' -e '^@@ late'",
-    );
-  let script = include_str!("remote.sh").replace("#GPU", &gpus);
+  let script = include_str!("remote.sh").replace("#GPU", gpu::SCRIPT);
   format!("processes={processes}\n{script}")
 }
 
@@ -1174,6 +1166,25 @@ mod tests {
         host.send(&Group::All.request().repeat(20));
         let lines: Vec<String> = (0..40).map(|_| host.line()).collect();
         assert_eq!(lines.iter().filter(|line| *line == "all >").count(), 20);
+      }
+    }
+
+    #[test]
+    fn it_says_when_a_gpu_program_is_late() {
+      // Each program is there and takes too long.
+      let script = with_functions("command() { :; }\nuname() { echo Darwin; }\nwithin() { section late; }");
+      for shell in shells() {
+        let mut host = Host::start(&shell, &script, None);
+        host.send(Group::Gpu.request());
+        let lines: Vec<_> = (0..5).map(|_| host.line()).collect();
+        let expected = [
+          "gpu <",
+          "gpu |@@ gpu",
+          "gpu |nvidia @@ late",
+          "gpu |apple @@ late",
+          "gpu >",
+        ];
+        assert_eq!(lines, expected, "{shell:?}");
       }
     }
 
