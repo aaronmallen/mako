@@ -9,8 +9,8 @@ use std::{
 };
 
 use mako_collector::inventory;
-use mako_model::{Inventory, Look, Response};
-use tokio::sync::watch;
+use mako_model::{Entry, Inventory, Look, Response};
+use tokio::{sync::watch, task::JoinHandle};
 
 use crate::{
   Error,
@@ -88,9 +88,12 @@ pub struct Looks {
 
 /// What one Mako hears about the looks and the change log.
 pub struct News {
-  /// The part of the change log that this Mako asked for and that it does not have yet.
-  changes: Option<Entries>,
+  /// The name of the last entry that this Mako has, if it asked for those after it and nobody reads them yet.
+  asked: Option<Option<String>>,
   looks: Looks,
+  /// The next part of the change log for this Mako. A disk can block, so a thread for that reads it, and only one at a
+  /// time for each Mako.
+  part: Option<JoinHandle<Part>>,
   /// The look that it got last.
   sent: Option<Arc<Look>>,
   waiting: VecDeque<Response>,
@@ -100,17 +103,17 @@ impl News {
   pub fn new(mut looks: Looks) -> Self {
     looks.latest.mark_changed();
     Self {
-      changes: None,
+      asked: None,
       looks,
+      part: None,
       sent: None,
       waiting: VecDeque::new(),
     }
   }
 
   /// Sends the entries after the one with this name, or all of them.
-  pub fn ask(&mut self, after: Option<&str>) {
-    let entries = ChangeLog::entries(&self.looks.folder, after).unwrap_or_else(Entries::failed);
-    self.changes = Some(entries);
+  pub fn ask(&mut self, after: Option<String>) {
+    self.asked = Some(after);
   }
 
   /// The next message, or nothing when the agent stopped looking.
@@ -124,24 +127,31 @@ impl News {
       if let Some(response) = self.waiting.pop_front() {
         return Some(response);
       }
-      if let Some(changes) = &mut self.changes {
-        let entries = changes.next_part(CHANGES_CHUNK);
-        let failure = changes.failure.take().map(|error| {
-          eprintln!("mako-agent: cannot read the change log: {error}");
-          error.kind().to_string()
-        });
-        let is_last = entries.is_empty() || failure.is_some();
-        if is_last {
-          self.changes = None;
-        }
-        return Some(Response::Changes {
-          entries,
-          failure,
-          is_last,
-        });
+      if self.part.is_none()
+        && let Some(after) = self.asked.take()
+      {
+        self.part = Some(self.find(after));
       }
-      self.looks.latest.changed().await.ok()?;
-      self.looks.latest.mark_changed();
+      let part = async {
+        match &mut self.part {
+          None => std::future::pending().await,
+          Some(part) => part.await,
+        }
+      };
+      tokio::select! {
+        biased;
+        changed = self.looks.latest.changed() => {
+          changed.ok()?;
+          self.looks.latest.mark_changed();
+        }
+        part = part => {
+          self.part = None;
+          // It can have asked for something else meanwhile.
+          if self.asked.is_none() {
+            return Some(self.tell(part.unwrap_or_else(|error| Part::failed(std::io::Error::other(error)))));
+          }
+        }
+      }
     }
   }
 
@@ -163,6 +173,58 @@ impl News {
       reason,
     });
     look.into_iter().chain(failure).collect()
+  }
+
+  /// Reads the first part after this entry. Nothing comes after the newest one, so that needs no look into the log.
+  fn find(&self, after: Option<String>) -> JoinHandle<Part> {
+    let folder = self.looks.folder.clone();
+    let has_all = after.is_some() && after == self.looks.latest.borrow().newest;
+    tokio::task::spawn_blocking(move || {
+      if has_all {
+        return Part::default();
+      }
+      ChangeLog::entries(&folder, after.as_deref()).map_or_else(Part::failed, Part::read)
+    })
+  }
+
+  /// The message with this part. Unless it is the last, a thread reads the one after it.
+  fn tell(&mut self, mut part: Part) -> Response {
+    let failure = part.rest.failure.take().map(|error| {
+      eprintln!("mako-agent: cannot read the change log: {error}");
+      error.kind().to_string()
+    });
+    let is_last = part.entries.is_empty() || failure.is_some();
+    if !is_last {
+      self.part = Some(tokio::task::spawn_blocking(move || Part::read(part.rest)));
+    }
+    Response::Changes {
+      entries: part.entries,
+      failure,
+      is_last,
+    }
+  }
+}
+
+/// Some entries of the change log, and where to read on.
+#[derive(Default)]
+struct Part {
+  entries: Vec<Entry>,
+  rest: Entries,
+}
+
+impl Part {
+  fn failed(error: std::io::Error) -> Self {
+    Self {
+      entries: Vec::new(),
+      rest: Entries::failed(error),
+    }
+  }
+
+  fn read(mut rest: Entries) -> Self {
+    Self {
+      entries: rest.next_part(CHANGES_CHUNK),
+      rest,
+    }
   }
 }
 
@@ -293,7 +355,80 @@ mod tests {
     use super::*;
 
     mod next {
+      use pretty_assertions::assert_eq;
+
       use super::*;
+
+      const LOG: &str = "changes.jsonl";
+
+      /// The names of the entries in the next message, and whether the agent could read them.
+      async fn hear(news: &mut News) -> (Vec<String>, bool) {
+        match news.next().await {
+          Some(Response::Changes {
+            entries,
+            failure,
+            ..
+          }) => (
+            entries.iter().map(|entry| entry.id().clone()).collect(),
+            failure.is_none(),
+          ),
+          other => panic!("{other:?}"),
+        }
+      }
+
+      /// The news from a folder where the newest entry has this name.
+      fn news(folder: &Path, newest: &str) -> (News, watch::Sender<Latest>) {
+        let (sender, latest) = watch::channel(Latest {
+          newest: Some(newest.into()),
+          ..Latest::default()
+        });
+        let news = News::new(Looks {
+          folder: folder.into(),
+          latest,
+        });
+        (news, sender)
+      }
+
+      #[cfg(unix)]
+      #[tokio::test]
+      async fn it_holds_up_nothing_else_while_a_disk_blocks() {
+        use futures_util::FutureExt;
+
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join(LOG);
+        // Whoever opens a pipe to read it waits for one who writes.
+        let made = std::process::Command::new("mkfifo").arg(&path).status().unwrap();
+        assert!(made.success());
+        let (mut news, _sender) = news(folder.path(), "a1-2");
+        news.ask(None);
+        assert!(hear(&mut news).now_or_never().is_none());
+        // It leaves and asks again. The first reading goes on, and only the second counts.
+        news.ask(Some("a1-1".into()));
+        assert!(hear(&mut news).now_or_never().is_none());
+        let lines: String = ["a1-1", "a1-2"]
+          .map(|id| {
+            let entry = Entry::new(mako_model::EntryKind::Changes, 1, 2).with_id(id.into());
+            serde_json::to_string(&entry).unwrap() + "\n"
+          })
+          .concat();
+        std::fs::write(&path, &lines).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        std::fs::write(&path, &lines).unwrap();
+        assert_eq!(hear(&mut news).await, (vec!["a1-2".into()], true));
+        assert_eq!(hear(&mut news).await, (Vec::new(), true));
+      }
+
+      #[tokio::test]
+      async fn it_reads_no_log_for_a_mako_that_has_all() {
+        let folder = tempfile::tempdir().unwrap();
+        // Nobody can read a folder as a file.
+        std::fs::create_dir(folder.path().join(LOG)).unwrap();
+        let (mut news, _sender) = news(folder.path(), "a1-2");
+        news.ask(Some("a1-2".into()));
+        assert_eq!(hear(&mut news).await, (Vec::new(), true));
+        news.ask(Some("a1-1".into()));
+        assert_eq!(hear(&mut news).await, (Vec::new(), false));
+      }
 
       #[tokio::test]
       async fn it_tells_others_no_path() {
@@ -304,7 +439,9 @@ mod tests {
           latest,
         });
         let text = format!("{} is gone", folder.path().display());
-        news.changes = Some(Entries::failed(std::io::Error::other(text)));
+        news.part = Some(tokio::task::spawn_blocking(|| {
+          Part::failed(std::io::Error::other(text))
+        }));
         let Some(Response::Changes {
           failure: Some(failure),
           ..

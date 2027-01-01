@@ -380,7 +380,7 @@ async fn talk(
           }
           Some(Request::Changes { after }) if feed.is_some() => {
             if let Some(news) = &mut news {
-              news.ask(after.as_deref());
+              news.ask(after);
             }
           }
           Some(Request::Stream { docs, interval_ms, since, updates }) if feed.is_none() => {
