@@ -8,7 +8,10 @@ use crate::{
   app::Mako,
   leave::Way,
   palette::Palette,
-  ui::icon::{self, Icon, dot, icon},
+  ui::{
+    self,
+    icon::{self, Icon, dot},
+  },
 };
 
 /// What a window button does.
@@ -205,16 +208,13 @@ pub fn right_buttons(layout: Layout, palette: &Palette, window: &Window, cx: &Co
   }
 }
 
-/// A button that lights up under the pointer, red when it closes the window.
 fn boxed(action: Action, palette: &Palette, cx: &Context<Mako>) -> Stateful<Div> {
-  let (bad, ink, wash) = (palette.bad, palette.close_ink(), palette.wash);
-  control(action, cx)
-    .text_color(palette.text)
-    .hover(move |button| match action {
-      Action::Close => button.bg(bad).text_color(ink),
-      Action::Maximize | Action::Minimize => button.bg(wash),
-    })
-    .child(icon(action.icon(), px(22.0), None))
+  ui::window_button(
+    control(action, cx),
+    action.icon(),
+    matches!(action, Action::Close),
+    palette,
+  )
 }
 
 fn control(action: Action, cx: &Context<Mako>) -> Stateful<Div> {
@@ -253,13 +253,7 @@ fn linux_buttons(
       WindowButton::Maximize => supported.maximize.then_some(Action::Maximize),
       WindowButton::Minimize => supported.minimize.then_some(Action::Minimize),
     })
-    .map(|action| {
-      boxed(action, palette, cx)
-        .border_2()
-        .border_color(palette.line)
-        .size(px(36.0))
-        .test_support()
-    })
+    .map(|action| boxed(action, palette, cx).size(px(36.0)).test_support())
     .collect();
   (!buttons.is_empty()).then(|| {
     div()

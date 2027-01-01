@@ -2,10 +2,10 @@
 
 use gpui_kit::{
   Div, ElementId, InteractiveElement, IntoElement, ParentElement, Rgba, Role, SharedString, Stateful,
-  StatefulInteractiveElement, Styled, div, relative,
+  StatefulInteractiveElement, Styled, div, px, relative,
 };
 
-use super::{gap, section::boxed};
+use super::{corner, gap, section::boxed};
 use crate::palette::Palette;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -38,6 +38,18 @@ impl Tone {
   }
 }
 
+/// The box under the header that tells of an update. It is as wide as the window leaves, and its parts wrap.
+pub fn banner(palette: &Palette) -> Div {
+  under_header(div())
+    .bg(palette.wash)
+    .flex_wrap()
+    .gap_x(gap::GROUP)
+    .gap_y(gap::WORD)
+    .px(gap::EDGE)
+    .py(px(10.0))
+    .rounded(corner::SECTION)
+}
+
 /// The buttons at the foot of a notice.
 pub fn buttons(buttons: impl IntoIterator<Item = impl IntoElement>) -> Div {
   div().flex().flex_wrap().gap(gap::WORD).children(buttons)
@@ -61,6 +73,24 @@ pub fn notice(
     .role(Role::Alert)
     .child(heading(tone, title, palette))
     .children(lines.into_iter().map(|line| div().child(line)))
+}
+
+/// A notice under the header, above the page. The caller adds the button that closes it.
+pub fn strip(
+  tone: Tone,
+  title: impl Into<SharedString>,
+  lines: impl IntoIterator<Item = impl Into<SharedString>>,
+  palette: &Palette,
+) -> Div {
+  under_header(boxed(tone.edge(palette), palette))
+    .flex_row()
+    .gap(gap::GROUP)
+    .child(
+      words(tone, title, palette)
+        .children(lines.into_iter().map(|line| div().child(line.into())))
+        .flex_1()
+        .min_w(px(0.0)),
+    )
 }
 
 /// A line about something that goes on by itself. Its edge is dashed.
@@ -87,6 +117,11 @@ pub fn words(tone: Tone, title: impl Into<SharedString>, palette: &Palette) -> D
 
 fn heading(tone: Tone, title: SharedString, palette: &Palette) -> Div {
   div().text_color(tone.ink(palette)).child(title)
+}
+
+/// Places a box under the header, as far from the sides as the sections of the page.
+fn under_header(part: Div) -> Div {
+  part.flex().flex_none().items_center().mt(gap::WORD).mx(gap::SECTION)
 }
 
 #[cfg(test)]

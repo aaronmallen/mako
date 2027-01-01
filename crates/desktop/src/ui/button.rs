@@ -6,7 +6,7 @@ use gpui_kit::{
   Stateful, StatefulInteractiveElement, StyleRefinement, Styled, Toggled, div, point, prelude::FluentBuilder, px,
 };
 
-use super::icon::{MEDIUM, dot};
+use super::icon::{Icon, MEDIUM, dot, icon};
 use crate::{palette::Palette, ui, widget::scaled};
 
 /// What a button stands for.
@@ -122,6 +122,21 @@ pub fn toggle_button(
 
 pub const fn toggled(on: bool) -> Toggled {
   if on { Toggled::True } else { Toggled::False }
+}
+
+/// Gives a button of the window its drawing and its look. It lights up under the pointer, red when it closes the
+/// window. The drawing does not grow with the text. The caller sets the size and what a press does.
+pub fn window_button(button: Stateful<Div>, drawing: &'static Icon, closes: bool, palette: &Palette) -> Stateful<Div> {
+  let (fill, ink) = if closes {
+    (palette.bad, palette.close_ink())
+  } else {
+    (palette.soft(), palette.text)
+  };
+  button
+    .hover(move |style| style.bg(fill).text_color(ink))
+    .rounded(ui::corner::BADGE)
+    .text_color(palette.text)
+    .child(icon(drawing, px(22.0), None))
 }
 
 /// The size of a button and of its name.

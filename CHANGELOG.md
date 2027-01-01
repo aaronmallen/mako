@@ -33,6 +33,8 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
   of its gem. A shield shows how the approval of a host stands.
 - Buttons are round now, and plain ones change color under the pointer. Choices that belong together stand in one frame.
   What is off looks the same everywhere. That goes for your own themes too.
+- The header has no box of its own now, and the open page shows as a round name in it. The window buttons lost their
+  borders. News of an update and of settings that Mako could not save stands in round boxes under the header.
 - Text fields look the same everywhere, with round corners and a thin edge, and grow with the text. The edge shows which
   one has the keyboard and which one has a mistake. The buttons that open a list match them, and look off when a
   variable outside Mako sets the choice.

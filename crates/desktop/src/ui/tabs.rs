@@ -159,6 +159,25 @@ pub fn next<T: Copy + PartialEq>(key: &str, all: &[T], chosen: T) -> Option<T> {
   Some(all[to])
 }
 
+/// The name of a page in the header. The caller sets the room at its sides, and adds a mark when the page needs a look.
+pub fn page(name: &'static str, is_open: bool, palette: &Palette) -> Stateful<Div> {
+  let (strong, wash) = (palette.strong, palette.wash);
+  pressed(name, name, palette)
+    .aria_selected(is_open)
+    .role(Role::Tab)
+    .rounded(ui::corner::FULL)
+    .map(|part| {
+      if is_open {
+        part.bg(palette.soft()).text_color(strong)
+      } else {
+        part
+          .hover(move |style| style.bg(wash).text_color(strong))
+          .text_color(palette.muted)
+      }
+    })
+    .child(name)
+}
+
 /// One tab of a graph or a panel, to put in `pills`. One that is alone in its box has no fill. The caller adds what a
 /// drag and a click do, and its click gives the keyboard to `focus`.
 pub fn pill<T>(

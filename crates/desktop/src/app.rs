@@ -4,8 +4,8 @@ use std::{
 };
 
 use gpui_kit::{
-  App, AvailableSpace, Context, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Pixels,
-  Render, Role, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Task, TestSupportExt, Window,
+  App, AvailableSpace, Context, FocusHandle, FontWeight, InteractiveElement, IntoElement, KeyDownEvent, ParentElement,
+  Pixels, Render, Role, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Task, TestSupportExt, Window,
   WindowAppearance, WindowVisibility,
   component::{Theme, ThemeMode, live_region::LiveRegion},
   div, point,
@@ -38,15 +38,23 @@ use crate::{
   },
   scroll,
   themes::FollowedThemes,
-  ui,
+  ui::{
+    self, button,
+    icon::dot,
+    notice::{self, Tone},
+    tabs,
+  },
   updates::{Banner, Updates},
-  widget::{self, button, heading},
+  widget::{self, heading},
 };
 
 /// Further than any page goes.
 const END: Pixels = px(1e9);
 /// How often the screens catch up with the updates of agents.
 const FOLLOW_INTERVAL: Duration = Duration::from_millis(500);
+
+/// The edge that a name in the header keeps for the keyboard. It counts as room at its sides.
+const RING: f32 = 2.0;
 
 /// The window shown when the settings or the history cannot be opened.
 pub struct Broken(SharedString, ScrollHandle);
@@ -508,7 +516,7 @@ impl Mako {
 
   fn header(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
     let palette = &self.palette;
-    let tabs = [
+    let pages = [
       ("Overview", Screen::Overview),
       ("Lookup", Screen::Lookup),
       ("Changes", Screen::Changes),
@@ -540,8 +548,8 @@ impl Mako {
         .aria_label("Screens")
         .flex()
         .flex_wrap()
-        .gap(px(4.0))
-        .children(tabs.clone().into_iter().map(|(label, screen)| {
+        .gap(ui::gap::TIGHT)
+        .children(pages.clone().into_iter().map(|(label, screen)| {
           let is_open = self.screen == screen
             || (matches!(self.screen, Screen::Host(_))
               && screen
@@ -551,7 +559,6 @@ impl Mako {
                   Screen::Overview
                 })
             || (screen == Screen::Options && self.screen == Screen::Theme);
-          let strong = palette.strong;
           // A fault at the watcher shows on the tab, so that it does not hide behind another page.
           let missing = self.settings.waiting().destinations.len();
           let needs_look = screen == Screen::Alerts && (missing > 0 || self.alerts.needs_look());
@@ -563,33 +570,18 @@ impl Mako {
             (true, 1) => "Alerts, 1 destination is not complete".into(),
             (true, n) => format!("Alerts, {n} destinations are not complete"),
           };
-          div()
-            .id(label)
+          tabs::page(label, is_open, palette)
             .aria_label(spoken)
-            .aria_selected(is_open)
-            .border_b_2()
-            .border_color(if is_open { palette.accent } else { palette.panel })
-            .cursor_pointer()
-            .flex()
-            .focus_visible(move |style| style.border_color(strong))
-            .h(widget::scaled(44.0))
-            .min_h(px(44.0))
-            .hover(move |style| style.text_color(strong))
-            .items_center()
             .occlude()
-            .flex_none()
-            .px(px(padding))
-            .role(Role::Tab)
-            .tab_index(0)
-            .text_color(if is_open { palette.accent_ink } else { palette.muted })
-            .text_size(palette.text_size(19.0))
+            .px(px(padding - RING))
             .on_click(cx.listener(move |this, _, window, cx| match &screen {
               Screen::Lookup => this.open_lookup(None, window, cx),
               screen => this.go(screen.clone(), window, cx),
             }))
-            .child(label)
             .when(needs_look, |tab| {
-              tab.child(div().pl(px(6.0)).text_color(palette.warn).child("!"))
+              // `warn` is hard to read on the fill of the open name in Mako Light.
+              let ink = if is_open { palette.strong } else { palette.warn };
+              tab.child(div().text_color(ink).child("!"))
             })
             .test_support()
         }))
@@ -607,10 +599,11 @@ impl Mako {
         .child(
           div()
             .flex()
-            .gap(px(8.0))
+            .font_weight(FontWeight::BOLD)
+            .gap(ui::gap::WORD)
             .items_center()
             .text_color(color)
-            .child(div().bg(color).rounded_full().size(px(8.0)))
+            .child(dot(px(9.0), color))
             .child(state),
         )
         .child(
@@ -626,7 +619,10 @@ impl Mako {
             .id("redraw")
             .aria_label(interval.clone())
             .flex_none()
-            .w(interval_width)
+            .px(px(6.0))
+            .py(px(2.0))
+            .rounded(ui::corner::BADGE)
+            .w(interval_width + px(12.0))
             .whitespace_nowrap()
             .when(self.redraw_notice.is_some(), |item| {
               item.bg(palette.wash).text_color(palette.strong)
@@ -657,12 +653,13 @@ impl Mako {
                             .id("redraw-note")
                             .aria_label(*note)
                             .bg(palette.panel)
-                            .border_2()
+                            .border_1()
                             .border_color(palette.line)
+                            .rounded(ui::corner::FLOATING)
                             .shadow(ui::shadow::soft(palette.shadow))
-                            .px(px(10.0))
+                            .px(ui::gap::ROW)
                             .py(px(6.0))
-                            .text_size(palette.text_size(18.0))
+                            .text_size(ui::text::HINT)
                             .text_color(palette.strong)
                             .child(*note)
                             .test_support(),
@@ -721,15 +718,12 @@ impl Mako {
     });
     let header = div()
       .id("header")
-      .bg(palette.panel)
-      .border_b_2()
-      .border_color(palette.grid)
       .flex()
       .flex_none()
       .flex_col()
       .child(top(inline, window, cx))
       .children(below);
-    drag_area(header, cx)
+    drag_area(header, cx).test_support()
   }
 
   /// Whether the screen has too many rows to draw them all, and moves its rows by itself.
@@ -1091,21 +1085,11 @@ impl Render for Mako {
           .child(scroll::page(&self.header_scroll)),
       )
       .children(self.error.clone().map(|error| {
-        div()
+        notice::strip(Tone::Warning, error.clone(), [""; 0], &palette)
           .id("settings-error")
           .role(Role::Alert)
-          .aria_label(error.clone())
+          .aria_label(error)
           .test_support()
-          .border_b_2()
-          .border_color(palette.warn)
-          .flex()
-          .flex_none()
-          .gap(px(16.0))
-          .items_center()
-          .px(px(24.0))
-          .py(px(8.0))
-          .text_color(palette.warn)
-          .child(div().flex_1().min_w(px(0.0)).child(error))
           .child(
             button("dismiss", "Dismiss", &palette)
               .on_click(cx.listener(|this, _, _, cx| {

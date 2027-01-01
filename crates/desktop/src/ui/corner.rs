@@ -2,7 +2,7 @@
 
 use gpui_kit::{Pixels, px};
 
-/// A badge.
+/// A badge, or a button of the window.
 pub const BADGE: Pixels = px(12.0);
 /// A box or a field inside a section.
 pub const BOX: Pixels = px(16.0);

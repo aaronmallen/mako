@@ -26,7 +26,9 @@ use gpui_kit::{InteractiveElement, ParentElement, Styled, div, px};
 
 pub use self::{
   badge::{badge, count},
-  button::{Kind, button, button_of, gem_button, main_button, marked, room, round_button, toggle_button, toggled},
+  button::{
+    Kind, button, button_of, gem_button, main_button, marked, room, round_button, toggle_button, toggled, window_button,
+  },
   check_box::check_box,
   choices::{choice, choices},
   link::{link, link_button, text_link},

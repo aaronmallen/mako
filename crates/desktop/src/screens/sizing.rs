@@ -11,7 +11,13 @@ use gpui_kit::{
 use mako_config::Layout;
 
 use super::Screen;
-use crate::{app::Mako, widget::button};
+use crate::{
+  app::Mako,
+  ui::{
+    button,
+    notice::{self, Tone},
+  },
+};
 
 /// The greatest height of a row, unless its contents need more.
 const GREATEST: f32 = 1200.0;
@@ -363,25 +369,14 @@ impl Mako {
   pub(crate) fn size_notice(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
     let palette = &self.palette;
     let error = self.sizing.error.clone()?;
-    let notice = div()
+    let back = "The old size is back.";
+    let label = format!("{error} {back}");
+    let notice = notice::strip(Tone::Warning, error, [back], palette)
       .id("size-error")
-      .aria_label(format!("{error} The old size is back."))
-      .bg(palette.panel)
-      .border_2()
-      .border_color(palette.warn)
-      .flex()
-      .flex_col()
-      .flex_none()
-      .gap(px(6.0))
-      .items_start()
-      .px(px(16.0))
-      .py(px(12.0))
+      .aria_label(label)
       .role(Role::Status)
-      .child(div().max_w_full().text_color(palette.warn).child(error))
-      .child("The old size is back.")
       .child(
         button("close-size-error", "Close", palette)
-          .min_h(px(44.0))
           .on_click(cx.listener(|this, _, _, cx| {
             this.sizing.error = None;
             cx.notify();

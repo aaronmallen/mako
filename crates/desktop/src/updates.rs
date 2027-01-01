@@ -16,13 +16,19 @@ use crate::{
   markdown::{Document, View},
   scroll,
   ui::{
-    Kind, button, button_of,
+    self, Kind,
+    bar::bar,
+    button, button_of,
+    field::ring,
     icon::{LARGE, UPDATE, icon},
-    marked,
+    marked, notice,
+    section::boxed,
   },
 };
 
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
+/// The edges and the padding above and below the notes.
+const FRAME: Pixels = px(2.0 * (1.0 + 8.0));
 /// The least and the most height of the notes in the banner.
 const NOTES_LEAST: Pixels = px(96.0);
 const NOTES_MOST: Pixels = px(360.0);
@@ -251,19 +257,8 @@ impl Mako {
       .filter(|_| updates.shows_notes && matches!(updates.phase, Phase::Available(_)))
       .map(|notes| self.update_notes(notes, version, window));
     Some(
-      div()
+      notice::banner(palette)
         .id("update-banner")
-        .bg(palette.wash)
-        .border_b_2()
-        .border_color(palette.line)
-        .flex()
-        .flex_none()
-        .flex_wrap()
-        .gap_x(px(16.0))
-        .gap_y(px(8.0))
-        .items_center()
-        .px(px(24.0))
-        .py(px(10.0))
         .child(icon(&UPDATE, LARGE, palette.accent_ink))
         .child(
           div()
@@ -276,24 +271,13 @@ impl Mako {
             .test_support(),
         )
         .child(div().max_w_full().child(detail))
-        .children(progress.map(|percent| {
-          div()
-            .bg(palette.ground)
-            .border_2()
-            .border_color(palette.line)
-            .h(px(14.0))
-            .w(px(204.0))
-            .child(div().bg(palette.accent).h_full().w(relative(percent as f32 / 100.0)))
-        }))
+        .children(progress.map(|percent| bar(percent as f64, palette).flex_none().w(px(200.0))))
         .child(
-          div()
-            .flex()
-            .flex_wrap()
-            .gap(px(8.0))
+          notice::buttons(self.update_buttons("banner", actions, cx))
             .max_w_full()
-            .ml_auto()
-            .children(self.update_buttons("banner", actions, cx)),
+            .ml_auto(),
         )
+        .test_support()
         .children(notes),
     )
   }
@@ -330,7 +314,6 @@ impl Mako {
           this.updates.is_shown = true;
           cx.notify();
         }))
-        .px(px(12.0))
         .text_color(palette.accent_ink)
         .tooltip(move |window, cx| Tooltip::new(hint.clone()).build(window, cx))
         .child(icon(&UPDATE, LARGE, palette.accent_ink))
@@ -538,8 +521,7 @@ impl Mako {
             b.h_auto().min_h(px(44.0 * self.text_scale.max(1.0)))
           })
           .on_click(cx.listener(move |this, _, window, cx| this.run_update_action(action, window, cx)))
-          .px(px(16.0))
-          .child(label)
+          .child(div().min_w(px(0.0)).child(label))
           .test_support()
           .when(matches!(action, Action::News), |button| {
             button.track_focus(&self.banner.news)
@@ -568,7 +550,7 @@ impl Mako {
     let area = div()
       .id("update-notes")
       .aria_label(format!("What is new in Mako {version}"))
-      .max_h(room - px(4.0))
+      .max_h(room - FRAME)
       .role(Role::Region)
       .tab_index(0)
       .track_focus(&self.banner.notes)
@@ -577,15 +559,16 @@ impl Mako {
           .render(notes, notes.len())
           .gap(px(10.0))
           .line_height(relative(1.4))
-          .px(px(14.0))
-          .py(px(10.0))
-          .text_size(palette.text_size(20.0)),
+          .px(ui::gap::EDGE)
+          .py(px(2.0)),
       );
-    scroll::upright("update-notes-bar", area, &self.updates.notes_scroll)
-      .bg(palette.panel)
-      .border_2()
-      .border_color(if has_focus { palette.strong } else { palette.line })
+    // The padding keeps the bar and the cut text clear of the round corners.
+    boxed(if has_focus { palette.strong } else { palette.line }, palette)
+      .px(ui::gap::TIGHT)
+      .py(ui::gap::WORD)
       .w_full()
+      .when(has_focus, |frame| frame.shadow(ring(palette.strong)))
+      .child(scroll::upright("update-notes-bar", area, &self.updates.notes_scroll))
   }
 }
 

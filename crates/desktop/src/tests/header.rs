@@ -5,6 +5,44 @@ use super::*;
 use crate::chrome::Layout;
 
 #[test]
+fn it_drags_the_window_by_all_but_its_controls() {
+  let mut stage = Stage::new(hosts());
+  let (help, pause) = (stage.area("Help"), stage.area("pause"));
+  let between = gpui_kit::point((help.right() + pause.left()) / 2.0, help.center().y);
+  for (place, drags) in [(between, true), (help.center(), false), (pause.center(), false)] {
+    stage.pointer(place, false, true);
+    assert_eq!(stage.read(|mako| mako.is_moving), drags, "{place:?}");
+    stage.release(between);
+    assert!(!stage.read(|mako| mako.is_moving));
+  }
+}
+
+#[test]
+fn it_keeps_the_boxes_under_it_24_pixels_from_the_sides() {
+  let mut stage = Stage::new(hosts());
+  stage.cx.update(|cx| {
+    stage.mako.update(cx, |mako, _| {
+      mako.updates.set_updated();
+      mako.error = Some("The settings were not saved: the disk is full, so nothing in this file changed.".into());
+    })
+  });
+  for width in [560.0, 1360.0] {
+    stage.resize(width, 860.0);
+    let mut top = stage.find("header".into()).unwrap().bounds().bottom();
+    for id in ["update-banner", "settings-error"] {
+      let bounds = stage.area(id);
+      assert_eq!((bounds.left(), bounds.right()), (px(24.0), px(width - 24.0)), "{id}");
+      assert_eq!(bounds.top() - top, px(8.0), "{id}");
+      top = bounds.bottom();
+    }
+    for mode in [Mode::Dark, Mode::Light] {
+      stage.turn_theme(mode);
+      stage.save(&format!("header-boxes-{width}-{mode:?}"));
+    }
+  }
+}
+
+#[test]
 fn it_keeps_the_names_below_the_controls_in_a_small_window() {
   let all = [Some(Minimize), Some(Maximize), Some(Close)];
   let mut stage = Stage::with_size(560.0, 860.0, Vec::new());
@@ -73,6 +111,7 @@ fn it_keeps_the_names_below_the_controls_in_a_small_window() {
         bounds.left() >= px(24.0) && bounds.right() <= px(536.0),
         "{name} {id} {bounds:?}"
       );
+      assert_eq!(bounds.top(), row.top(), "{name} {id}");
     }
     stage.save(&format!("header-{name}"));
   }
@@ -83,4 +122,6 @@ fn it_keeps_the_names_below_the_controls_in_a_small_window() {
   stage.resize(1800.0, 860.0);
   assert_eq!(stage.center("Help".into()).y, stage.center("pause".into()).y);
   stage.save("header-wide");
+  stage.turn_theme(Mode::Dark);
+  stage.save("header-wide-dark");
 }

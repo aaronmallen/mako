@@ -1,4 +1,3 @@
-#![expect(dead_code, reason = "the parts that use these gaps come with the next changes")]
 //! The space between parts, and inside them. It does not grow with the text.
 
 use gpui_kit::{Pixels, px};

@@ -53,7 +53,7 @@ Text grows with the text size of the user, and all else here stays as it is.
 | `.rounded(ui::corner::SECTION)`             | 28    | A section of a page                           |
 | `.rounded(ui::corner::FLOATING)`            | 18    | A list, a hint or a window that opens         |
 | `.rounded(ui::corner::BOX)`                 | 16    | A box or a field inside a section             |
-| `.rounded(ui::corner::BADGE)`               | 12    | A badge                                       |
+| `.rounded(ui::corner::BADGE)`               | 12    | A badge, or a button of the window            |
 | `.rounded(ui::corner::FULL)`                | round | A button or a bar                             |
 | `.gap(ui::gap::SECTION)`                    | 24    | Between two sections                          |
 | `.px(ui::gap::EDGE)`                        | 20    | From the sides of a box to its content        |
@@ -122,6 +122,8 @@ Each takes the palette last. `widget.rs` gives the older ones under their old na
 | `notice::buttons(..)`                        | The buttons of a notice, its last child                               |
 | `notice::waiting(id, text, ..)`              | A line about something that goes on by itself, with a dashed edge     |
 | `notice::words(tone, title, ..)`             | The words of a notice that is a row of a section                      |
+| `notice::strip(tone, title, lines, ..)`      | A notice under the header. You add its button, role and spoken words  |
+| `notice::banner(palette)`                    | The box under the header that tells of an update                      |
 | `field::field(id, name, input, ..)`          | A field of a form: its name, the input, what is wrong and a hint      |
 | `field::named(name, ..)`                     | A name above something else, such as a group of choices               |
 | `field::text_input(input, label, ..)`        | A field of one line, also one that searches                           |
@@ -134,6 +136,7 @@ Each takes the palette last. `widget.rs` gives the older ones under their old na
 - A field shows the keyboard with a ring by itself. `.wrong(true)` colors its edge, and the words go to `field::field`,
   which draws them under the input. The ids of its lines are `<id>-error` and `<id>-hint`.
 - A field in a row gets a width and `flex_auto`, so that it takes a line of its own when it does not fit.
+- `field::ring(color)` is the ring of a field, for a box that takes the keyboard without an input.
 - For a secret, use `secret_input` of `secret_field.rs`. It has the same frame.
 
 **gpui cuts to a rectangle, not to round corners.** What fills a section to its edge shows outside the corners. So:
@@ -164,6 +167,7 @@ A `Line` in `crates/desktop/src/chart.rs` holds the readings of one line, and a 
 | `tabs::pills(id, label, pills)`             | The tabs at the top of a box, `gap::WORD` from its edges              |
 | `tabs::pill(id, tab, icon, state, ..)`      | One of them. The open one has `wash`, and one alone has no fill       |
 | `tabs::landing(is_after, palette)`          | The half of a pill that takes a dragged tab, with a mark at its edge  |
+| `tabs::page(name, is_open, palette)`        | The name of a page in the header. You set the room at its sides       |
 | `tabs::Tab`                                 | The name of a tab, its count and its mark, for the eye and the ear    |
 | `tabs::next(key, all, chosen)`              | Where Left, Right, Home and End lead                                  |
 
@@ -191,6 +195,7 @@ that follows its corners and moves nothing, and a click on it leaves the focus w
 | `text_link(id, text, palette)`           | A link as tall as the text around it                                |
 | `badge(text, (edge, ink))`               | The state of something, in a word or two                            |
 | `count(text, palette)`                   | How many there are of what a title names                            |
+| `window_button(part, icon, closes, ..)`  | The look of a window button. You set its size and its click         |
 | `off(part, palette)`                     | The look of a part that is off. The pointer does nothing on it      |
 
 - The look of a button comes from its kind, never from `.bg(..)`: the color under the pointer would not fit. gpui also

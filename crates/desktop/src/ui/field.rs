@@ -141,6 +141,18 @@ pub fn picker(
     .child(arrows("▼", palette.muted))
 }
 
+/// A second line inside the edge. It takes no room, so the text stays where it is.
+pub fn ring(color: Rgba) -> Vec<BoxShadow> {
+  vec![BoxShadow {
+    blur_radius: px(0.0),
+    color: color.into(),
+    inset: true,
+    offset: point(px(0.0), px(0.0)),
+    // gpui counts from the outside of the edge, which takes the first pixel.
+    spread_radius: px(2.0),
+  }]
+}
+
 /// A field of many lines, as tall as `height` at the normal size of text.
 pub fn text_area(
   input: &Entity<TextareaState>,
@@ -187,16 +199,4 @@ fn bare<T: Focusable>(input: &Entity<T>, palette: &Palette) -> Frame<T> {
     is_wrong: false,
     palette: *palette,
   }
-}
-
-/// A second line inside the edge. It takes no room, so the text stays where it is.
-fn ring(color: Rgba) -> Vec<BoxShadow> {
-  vec![BoxShadow {
-    blur_radius: px(0.0),
-    color: color.into(),
-    inset: true,
-    offset: point(px(0.0), px(0.0)),
-    // gpui counts from the outside of the edge, which takes the first pixel.
-    spread_radius: px(2.0),
-  }]
 }
