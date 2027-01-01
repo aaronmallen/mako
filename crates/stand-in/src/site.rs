@@ -17,8 +17,8 @@ use crate::{
   wait,
 };
 
-/// How long `wait_for` waits before it fails the test.
-const PATIENCE: Duration = Duration::from_secs(20);
+/// How long `wait_for` waits before it fails the test. It only ends a test that hangs.
+const PATIENCE: Duration = Duration::from_secs(60);
 
 /// What is wrong with the certificate of a site. No system trusts any of them.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -315,6 +315,8 @@ mod tests {
     use super::*;
 
     mod send {
+      use std::{io::Cursor, time::Instant};
+
       use pretty_assertions::assert_eq;
 
       use super::*;
@@ -345,9 +347,27 @@ mod tests {
       }
 
       #[test]
-      fn it_sends_each_byte_of_a_drip_by_itself() {
-        let mut stream = Recorder::default();
-        Reply::Drip(Duration::ZERO).send(&mut stream).unwrap();
+      fn it_goes_on_until_the_client_leaves() {
+        let mut much = vec![0; 1 << 20];
+        // It takes no more once it is full.
+        Reply::Endless.send(Cursor::new(&mut much[..])).unwrap_err();
+        assert!(much.starts_with(b"HTTP/1.1 200 ") && much.ends_with(b"aaaa"));
+      }
+
+      #[test]
+      fn it_says_nothing_and_stays_until_the_client_leaves() {
+        let mut stream = Cursor::new(b"more".to_vec());
+        Reply::Silence.send(&mut stream).unwrap();
+        assert_eq!((stream.position(), stream.get_ref().as_slice()), (4, &b"more"[..]));
+      }
+
+      #[test]
+      fn it_sends_each_byte_of_a_drip_by_itself_after_a_pause() {
+        let (mut stream, pause) = (Recorder::default(), Duration::from_millis(1));
+        let begun = Instant::now();
+        Reply::Drip(pause).send(&mut stream).unwrap();
+        // A busy computer only takes longer.
+        assert!(begun.elapsed() >= pause * stream.flushed.len() as u32);
         assert!(stream.flushed.len() > 10);
         assert_eq!(stream.flushed, vec![1; stream.flushed.len()]);
         assert_eq!(stream.waiting, 0);
@@ -410,6 +430,25 @@ mod tests {
       assert_eq!(paths, ["/first"]);
       assert_eq!(state.replies.len(), 1);
     }
+
+    #[test]
+    fn it_gives_a_client_all_the_time_once_its_request_is_whole() {
+      let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+      let socket = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+      let state = Default::default();
+      let ask = |request| {
+        socket.set_read_timeout(Some(PATIENCE)).unwrap();
+        let mut client = Late {
+          act: &mut || (),
+          answer: Vec::new(),
+          request,
+        };
+        serve(&mut client, &socket, &state).ok();
+        socket.read_timeout().unwrap()
+      };
+      assert_eq!(ask(b"GET / HTTP/1.1\r\n"), Some(PATIENCE));
+      assert_eq!(ask(b"GET / HTTP/1.1\r\n\r\n"), None);
+    }
   }
 
   mod site {
@@ -431,8 +470,6 @@ mod tests {
     }
 
     mod answer {
-      use std::{io::ErrorKind, time::Instant};
-
       use pretty_assertions::assert_eq;
 
       use super::*;
@@ -486,36 +523,6 @@ mod tests {
         assert!(call(&site, GET).starts_with("HTTP/1.1 429 "));
         assert_eq!(site.requests().len(), 1);
       }
-
-      #[test]
-      fn it_says_nothing_or_goes_on_for_ever() {
-        let site = Site::http();
-        site.answer([Reply::Silence, Reply::Endless]);
-        let mut silent = open(&site, GET);
-        // The other request could get this reply if it came first.
-        site.wait_for(1);
-        silent.set_read_timeout(Some(Duration::from_millis(200))).unwrap();
-        let error = silent.read(&mut [0]).unwrap_err();
-        assert!(
-          matches!(error.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock),
-          "{error}"
-        );
-        let mut much = vec![0; 1 << 20];
-        let mut endless = open(&site, GET);
-        endless.set_read_timeout(Some(PATIENCE)).unwrap();
-        endless.read_exact(&mut much).unwrap();
-        assert!(much.ends_with(b"aaaa"));
-      }
-
-      #[test]
-      fn it_sends_one_byte_at_a_time() {
-        let site = Site::http();
-        site.answer([Reply::Drip(Duration::from_millis(2))]);
-        let start = Instant::now();
-        let answer = call(&site, GET);
-        assert!(answer.ends_with("ok"), "{answer}");
-        assert!(start.elapsed() >= Duration::from_millis(2) * answer.len() as u32);
-      }
     }
 
     mod https {
@@ -561,62 +568,41 @@ mod tests {
     }
 
     mod start_within {
-      use std::time::Instant;
+      use std::io::ErrorKind;
 
       use super::*;
-
-      const SHORT: Duration = Duration::from_millis(100);
 
       #[test]
       fn it_gives_up_on_a_client_that_does_not_finish_its_request() {
         let limits = Limits {
-          patience: SHORT,
-          threads: 1,
+          patience: Duration::from_millis(1),
+          ..Limits::default()
         };
         for (certificate, start) in [(None, "GET / HTTP/1.1\r\n"), (Some(Certificate::SelfSigned), "")] {
           let site = Site::start_within("127.0.0.1:0", certificate, limits);
-          // More than once, so each one gave its thread back.
-          for _ in 0..3 {
-            let begun = Instant::now();
-            // The site ends a connection at once while the one before still has the thread.
-            loop {
-              assert!(begun.elapsed() < PATIENCE, "the site keeps its thread");
-              let opened = Instant::now();
-              let mut idle = open(&site, start);
-              idle.set_read_timeout(Some(PATIENCE)).unwrap();
-              assert!(!matches!(idle.read(&mut [0]), Ok(1..)));
-              assert!(opened.elapsed() < PATIENCE, "the site waits for ever");
-              if opened.elapsed() >= SHORT {
-                break;
-              }
-            }
-          }
+          let mut idle = open(&site, start);
+          // macOS refuses this when the site has given up already.
+          idle.set_read_timeout(Some(PATIENCE)).ok();
+          let read = idle.read(&mut [0]).map_err(|error| error.kind());
+          assert!(
+            !matches!(read, Ok(1..) | Err(ErrorKind::TimedOut | ErrorKind::WouldBlock)),
+            "{read:?}"
+          );
           assert!(site.requests().is_empty());
         }
-      }
-
-      #[test]
-      fn it_stays_silent_for_longer_than_a_request_may_take() {
-        let limits = Limits {
-          patience: SHORT,
-          ..Limits::default()
-        };
-        let site = Site::start_within("127.0.0.1:0", None, limits);
-        site.answer([Reply::Silence]);
-        let mut silent = open(&site, "GET / HTTP/1.1\r\n\r\n");
-        silent.set_read_timeout(Some(SHORT * 5)).unwrap();
-        // The end of the connection would be no error.
-        assert!(silent.read(&mut [0]).is_err());
       }
     }
 
     mod wait_for {
+      use std::time::Instant;
+
       use pretty_assertions::assert_eq;
 
       use super::*;
 
       #[test]
       fn it_gives_each_request_whole() {
+        let begun = Instant::now();
         let site = Site::http();
         let address = site.address;
         std::thread::spawn(move || {
@@ -631,7 +617,7 @@ mod tests {
           (request.header("x-token"), request.body.as_slice()),
           (Some("0000: 1"), &b"body"[..])
         );
-        assert!(request.at.elapsed() < PATIENCE);
+        assert!((begun..=Instant::now()).contains(&request.at));
       }
     }
   }

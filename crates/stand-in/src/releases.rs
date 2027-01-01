@@ -168,6 +168,7 @@ fn answer(mut stream: TcpStream, (state, changed): &(Mutex<State>, Condvar)) -> 
   let is_file = path.starts_with("/file");
   let mut state = state.lock().unwrap();
   state.requests.push(path);
+  changed.notify_all();
   // Taken now, so that a held download gets the release that was there when it asked.
   let (fault, version) = (state.fault, state.version.clone());
   let body = if is_file {
@@ -218,16 +219,14 @@ mod tests {
     use super::*;
 
     mod drop {
-      use std::{
-        io::Read,
-        time::{Duration, Instant},
-      };
+      use std::{io::Read, time::Duration};
 
       use pretty_assertions::assert_eq;
 
       use super::*;
 
-      const PATIENCE: Duration = Duration::from_secs(20);
+      /// Only ends a test that hangs.
+      const PATIENCE: Duration = Duration::from_secs(60);
 
       #[test]
       fn it_lets_a_held_download_go() {
@@ -238,11 +237,10 @@ mod tests {
         let mut stream = TcpStream::connect(address).unwrap();
         stream.write_all(b"GET /file HTTP/1.1\r\n\r\n").unwrap();
         stream.set_read_timeout(Some(PATIENCE)).unwrap();
-        let begun = Instant::now();
-        while releases.downloads() == 0 {
-          assert!(begun.elapsed() < PATIENCE, "the server counts no download");
-          std::thread::sleep(Duration::from_millis(5));
-        }
+        let (state, changed) = &*releases.state;
+        let has_none = |state: &mut State| state.requests.is_empty();
+        let waited = changed.wait_timeout_while(state.lock().unwrap(), PATIENCE, has_none);
+        assert!(!waited.unwrap().1.timed_out(), "the server counts no download");
         std::mem::drop(releases);
         let mut answer = String::new();
         stream.read_to_string(&mut answer).unwrap();

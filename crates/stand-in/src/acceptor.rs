@@ -73,7 +73,7 @@ pub struct Limits {
 impl Default for Limits {
   fn default() -> Self {
     Self {
-      patience: Duration::from_secs(20),
+      patience: Duration::from_secs(60),
       threads: 256,
     }
   }
@@ -139,6 +139,43 @@ mod tests {
         crate::wait(TcpStream::connect(address).unwrap()).ok();
         std::mem::drop(acceptor);
         assert!(served.try_recv().is_err());
+      }
+    }
+
+    mod start {
+      use std::time::Instant;
+
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      #[test]
+      fn it_gives_each_connection_the_patience_and_gets_its_thread_back() {
+        let patience = Duration::from_secs(7);
+        let limits = Limits {
+          patience,
+          threads: 1,
+        };
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let _acceptor = Acceptor::start(listener, limits, move |stream| {
+          let patience = [stream.read_timeout(), stream.write_timeout()];
+          sender.send(patience.map(Result::unwrap)).unwrap();
+        });
+        let (begun, mut served) = (Instant::now(), Vec::new());
+        while served.len() < 3 {
+          // Only ends a test that hangs.
+          assert!(
+            begun.elapsed() < Duration::from_secs(60),
+            "{} connections",
+            served.len()
+          );
+          // The server ends it at once while the one before still has the thread.
+          crate::wait(TcpStream::connect(address).unwrap()).ok();
+          served.extend(receiver.try_iter());
+        }
+        assert_eq!(served, [[Some(patience); 2]; 3]);
       }
     }
   }
