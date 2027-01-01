@@ -59,6 +59,10 @@ Inside a test module, put imports first, then fixtures in the usual order (const
 then child modules, then `#[test]` functions. This replaces the modules-first rule for test modules only. Sort
 child modules and test functions alphabetically.
 
+No test may sleep, and neither may its helpers, stand-ins and scripts. Wait for the event itself: a message, the end
+of a process, or a step of a stopped clock with `tokio::time::advance`. A limit may only end a hang. Do not hide a
+sleep in a loop that polls, or behind `interval`, `park_timeout` or a short limit.
+
 The tests of the desktop app's screens live in `crates/desktop/src/tests/`, one file for each subject, and a test that
 starts a built program lives in the `tests/` folder of its crate. Both name each test `it_...` and follow the order
 above.
