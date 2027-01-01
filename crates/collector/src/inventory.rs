@@ -407,10 +407,12 @@ mod tests {
 
     #[test]
     fn it_ends_a_look_that_hangs() {
-      let hold = Pipe::new();
-      let script = format!("cat {}", hold.path());
-      let error = super::super::output((command().0, &script), Duration::from_millis(1)).unwrap_err();
+      let (begun, hold) = (Pipe::new(), Pipe::new());
+      let script = format!("exec 9>{}; cat {}", begun.path(), hold.path());
+      // A slow computer can end it before it begins.
+      let error = super::super::output((command().0, &script), Duration::from_millis(300)).unwrap_err();
       assert!(matches!(error, Error::Slow), "{error}");
+      begun.wait_for_end();
     }
 
     #[test]

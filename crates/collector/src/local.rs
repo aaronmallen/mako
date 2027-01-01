@@ -577,29 +577,29 @@ mod tests {
         for (patience, is_over) in [(Duration::from_millis(300), false), (Duration::MAX, true)] {
           let (begun, hold) = (Pipe::new(), Pipe::new());
           let script = format!(
-            "{before}{{ echo >{}; read -r _ <{}; }}{after}",
+            "exec 9>{}; {before}{{ echo >&9; read -r _ <{}; }}{after}",
             begun.path(),
             hold.path()
           );
           let over = AtomicBool::new(false);
           let (end, ended) = mpsc::channel::<()>();
-          let read = std::thread::scope(|scope| {
-            let over = &over;
-            scope.spawn(move || {
+          let (read, _hold) = std::thread::scope(|scope| {
+            let (begun, over) = (&begun, &over);
+            let holder = scope.spawn(move || {
               // A slow computer can end the other one before it begins.
               if is_over {
                 begun.wait();
                 over.store(true, Ordering::Relaxed);
               }
               // One that nobody ends comes to its own end here, and then the result is a text.
-              let _ = ended.recv_timeout(LONG);
-              drop(hold);
+              (ended.recv_timeout(LONG) != Err(RecvTimeoutError::Timeout)).then_some(hold)
             });
             let read = run(shell(&script), patience, over);
             drop(end);
-            read
+            (read, holder.join().unwrap())
           });
           assert_eq!(read, None);
+          begun.wait_for_end();
         }
       }
     }
@@ -610,11 +610,17 @@ mod tests {
       let read = |script: &str| run(shell(script), LONG, &AtomicBool::new(false));
       let limit = inventory::OUTPUT_LIMIT;
       assert_eq!(read(&script(limit)).map(|(text, _)| text.len() as u64), Some(limit));
-      let hold = Pipe::new();
+      let (begun, hold) = (Pipe::new(), Pipe::new());
       assert_eq!(
-        read(&format!("{}; cat {}", script(limit + 1), hold.path())),
+        read(&format!(
+          "exec 9>{}; {}; cat {}",
+          begun.path(),
+          script(limit + 1),
+          hold.path()
+        )),
         Some((String::new(), false))
       );
+      begun.wait_for_end();
     }
 
     #[test]

@@ -2,7 +2,7 @@
 
 use std::{
   fs::File,
-  io::{BufRead, BufReader, Write},
+  io::{BufRead, BufReader, Read, Write},
   path::PathBuf,
   process::Command,
   sync::mpsc,
@@ -48,5 +48,14 @@ impl Pipe {
     let file = self.file.try_clone().unwrap();
     std::thread::spawn(move || sender.send(BufReader::new(file).read_line(&mut String::new())));
     line.recv_timeout(LONG).unwrap().unwrap();
+  }
+
+  /// Waits until every program that has it open for writing is gone.
+  pub fn wait_for_end(self) {
+    let (sender, end) = mpsc::channel();
+    let mut reader = File::open(&self.path).unwrap();
+    drop(self.file);
+    std::thread::spawn(move || sender.send(reader.read_to_end(&mut Vec::new())));
+    end.recv_timeout(LONG).unwrap().unwrap();
   }
 }
