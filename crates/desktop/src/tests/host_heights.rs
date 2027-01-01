@@ -7,27 +7,25 @@ const NAMES: [&str; 6] = ["cpu", "gpu", "memory", "storage", "network", "tasks"]
 /// The space between two rows.
 const GAP: f32 = 24.0;
 
+impl Stage {
+  /// Puts the panels of the host in these rows, as `page` does, in the window that is there.
+  fn arrange(&mut self, rows: &[&[&str]], height: Option<u32>) {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("config.toml");
+    std::fs::write(&path, settings(rows, height)).unwrap();
+    let settings = mako_config::File::new(Some(path)).unwrap().load().unwrap();
+    let settings = self.monitor.update_settings(|_| settings).unwrap();
+    self.mako.update(&mut self.cx, |mako, _| mako.settings = settings);
+    // The page reads the layout when it opens.
+    self.open(Screen::Overview);
+    self.open(Screen::Host("nas-01".into()));
+  }
+}
+
 /// The page of a host with these rows. Each of them has this height.
 fn page(width: f32, rows: &[&[&str]], height: Option<u32>, hosts: Vec<HostState>) -> Stage {
-  let boxes = |row: &[&str]| {
-    let boxes = row.iter().map(|tabs| {
-      let tabs = tabs.split(' ').map(|tab| format!("'{tab}'"));
-      format!("[{}]", tabs.collect::<Vec<_>>().join(","))
-    });
-    format!("[{}]", boxes.collect::<Vec<_>>().join(","))
-  };
-  let rows: Vec<_> = rows.iter().map(|row| boxes(row)).collect();
-  let sizes = height.map(|height| {
-    let sizes = rows.iter().map(|row| format!("{{ row = {row}, height = {height} }}"));
-    format!("sizes = [{}]\n", sizes.collect::<Vec<_>>().join(","))
-  });
   let folder = tempfile::tempdir().unwrap();
-  let settings = format!(
-    "[[hosts]]\nname = 'nas-01'\nsource = 'ssh'\naddress = '127.0.0.1:1'\nlayout = [{}]\n{}",
-    rows.join(","),
-    sizes.unwrap_or_default()
-  );
-  std::fs::write(folder.path().join("config.toml"), settings).unwrap();
+  std::fs::write(folder.path().join("config.toml"), settings(rows, height)).unwrap();
   let mut stage = Stage::with_folder(folder, size(px(width), px(5000.0)), hosts, Updates::off());
   stage.open(Screen::Host("nas-01".into()));
   stage
@@ -59,6 +57,27 @@ pub(super) fn full() -> Vec<HostState> {
 
 fn panel(name: &str) -> Panel {
   Panel::ALL[NAMES.iter().position(|other| *other == name).unwrap()]
+}
+
+/// The settings of a host with these rows. Each of them has this height.
+fn settings(rows: &[&[&str]], height: Option<u32>) -> String {
+  let boxes = |row: &[&str]| {
+    let boxes = row.iter().map(|tabs| {
+      let tabs = tabs.split(' ').map(|tab| format!("'{tab}'"));
+      format!("[{}]", tabs.collect::<Vec<_>>().join(","))
+    });
+    format!("[{}]", boxes.collect::<Vec<_>>().join(","))
+  };
+  let rows: Vec<_> = rows.iter().map(|row| boxes(row)).collect();
+  let sizes = height.map(|height| {
+    let sizes = rows.iter().map(|row| format!("{{ row = {row}, height = {height} }}"));
+    format!("sizes = [{}]\n", sizes.collect::<Vec<_>>().join(","))
+  });
+  format!(
+    "[[hosts]]\nname = 'nas-01'\nsource = 'ssh'\naddress = '127.0.0.1:1'\nlayout = [{}]\n{}",
+    rows.join(","),
+    sizes.unwrap_or_default()
+  )
 }
 
 /// The box of a panel, with everything in it that the test can find.
@@ -106,12 +125,13 @@ fn it_gives_each_panel_a_low_the_normal_and_a_tall_height() {
     let wraps = width < 1360.0 || scale > 1.0;
     let kinds: &[fn() -> Vec<HostState>] = if wraps || scale < 1.0 { &[full] } else { &[hosts, full] };
     for hosts in kinds {
+      let mut stage = page(width, &[], None, hosts());
+      if scale != 1.0 {
+        stage.fit_text(crate::widget::PIXEL_FONT, false, scale);
+      }
       for pair in [["cpu", "gpu"], ["memory", "storage"], ["network", "tasks"]] {
         let heights = [Some(1), None, Some(2400)].map(|height| {
-          let mut stage = page(width, &[&pair], height, hosts());
-          if scale != 1.0 {
-            stage.fit_text(crate::widget::PIXEL_FONT, false, scale);
-          }
+          stage.arrange(&[&pair], height);
           let areas = pair.map(|name| whole(&mut stage, name));
           if !wraps {
             assert_eq!(areas[0].size.height, areas[1].size.height, "{pair:?}");
