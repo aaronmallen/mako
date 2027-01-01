@@ -36,7 +36,11 @@ struct Drive {
 pub struct Look {
   answers: HashMap<&'static str, Result<Value, Error>>,
   ends: Instant,
+  /// Why Mako could not use the first bad answer.
+  failure: Option<String>,
   has_containers: bool,
+  /// Whether Mako could read one of the answers.
+  has_read: bool,
   /// The number of each question that has no answer yet.
   open: Vec<(u64, &'static str)>,
 }
@@ -48,7 +52,9 @@ impl Look {
     let mut look = Self {
       answers: HashMap::new(),
       ends: Instant::now() + PATIENCE,
+      failure: None,
       has_containers,
+      has_read: false,
       open: Vec::new(),
     };
     let questions = [
@@ -70,16 +76,9 @@ impl Look {
     sleep_until(self.ends).await;
   }
 
-  /// Gives the inventory. A question with no answer marks its own part as failed.
+  /// Gives the inventory. A question with no good answer marks its own part as failed, and a look with none at all
+  /// fails.
   pub fn finish(mut self) -> Result<Inventory, String> {
-    if self.answers.values().all(Result::is_err) {
-      let mut answers = self.answers.into_values();
-      return Err(
-        answers
-          .find_map(Result::err)
-          .map_or_else(late, |error| error.to_string()),
-      );
-    }
     let system = self.take::<System>("system.info");
     let fact = |read: fn(&System) -> Option<String>| match &system {
       Ok(system) => read(system).map_or(Part::Missing, Part::Read),
@@ -124,7 +123,11 @@ impl Look {
       let containers = list(containers.map(|containers| sorted(containers.iter().map(Container::installed))));
       inventory = inventory.with_containers(vec![Source::new("TrueNAS", containers)]);
     }
-    Ok(inventory)
+    if self.has_read {
+      Ok(inventory)
+    } else {
+      Err(self.failure.unwrap_or_else(late))
+    }
   }
 
   /// Takes a message if it answers one of the questions, and gives it back if not.
@@ -144,9 +147,16 @@ impl Look {
 
   fn take<T: DeserializeOwned>(&mut self, method: &str) -> Result<T, String> {
     let answer = self.answers.remove(method).ok_or_else(late)?;
-    answer
+    let read = answer
       .and_then(|value| Ok(serde_json::from_value(value)?))
-      .map_err(|error| error.to_string())
+      .map_err(|error| error.to_string());
+    match &read {
+      Ok(_) => self.has_read = true,
+      Err(reason) => {
+        self.failure.get_or_insert_with(|| reason.clone());
+      }
+    }
+    read
   }
 }
 
@@ -269,14 +279,43 @@ mod tests {
 
       use super::*;
 
-      #[test]
-      fn it_marks_a_late_answer_and_fails_with_none() {
-        let look = |answers| Look {
+      fn look(answers: HashMap<&'static str, Result<Value, Error>>) -> Look {
+        Look {
           answers,
           ends: Instant::now(),
+          failure: None,
           has_containers: false,
+          has_read: false,
           open: Vec::new(),
+        }
+      }
+
+      #[test]
+      fn it_fails_when_mako_can_read_no_answer() {
+        let refused = || {
+          Err(Error::Rpc {
+            code: -32001,
+            method: "app.query".into(),
+          })
         };
+        let all = ["app.query", "disk.query", "interface.ip_in_use", "system.info"];
+        let nulls = || HashMap::from(all.map(|method| (method, Ok(Value::Null))));
+        let reason = look(nulls()).finish().unwrap_err();
+        assert!(reason.starts_with("unexpected reply"), "{reason}");
+        let mut mixed = nulls();
+        mixed.insert("app.query", refused());
+        mixed.remove("system.info");
+        assert!(look(mixed).finish().is_err());
+        let refusal = look(HashMap::from([("app.query", refused())])).finish().unwrap_err();
+        assert!(refusal.contains("app.query failed"), "{refusal}");
+
+        let mut empty = nulls();
+        empty.insert("app.query", Ok(json!([])));
+        assert_eq!(look(empty).finish().unwrap().apps(), &Part::Missing);
+      }
+
+      #[test]
+      fn it_marks_a_late_answer_and_fails_with_none() {
         let system = json!({"physmem":1,"version":"27.0"});
         let inventory = look(HashMap::from([("system.info", Ok(system))])).finish().unwrap();
         assert_eq!(inventory.apps(), &Part::Failed(late()));
