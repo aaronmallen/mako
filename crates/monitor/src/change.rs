@@ -117,7 +117,13 @@ impl Monitor {
   /// Sends one change to the watcher. It fails at once while Mako cannot reach it, and nothing waits for later.
   pub fn change_watcher(&self, instruction: Instruction) -> Change {
     let folder = self.watcher_folder.get().cloned();
-    change(folder, self.watcher.clone(), instruction, self.runtime.handle())
+    change(
+      folder,
+      self.watcher.clone(),
+      instruction,
+      REPORT_PATIENCE,
+      self.runtime.handle(),
+    )
   }
 
   /// Sends a test to a destination of the watcher.
@@ -138,6 +144,8 @@ struct Sent {
   expected: Expected,
   folder: PathBuf,
   id: ChangeId,
+  /// How long the report with the change may take.
+  report_patience: Duration,
   watcher: Arc<Mutex<Watcher>>,
   /// The file that it went to.
   watcher_id: Option<WatcherId>,
@@ -227,7 +235,7 @@ impl Sent {
 
   /// Waits until the setup that Mako shows has the change, but not for longer than a report may take.
   async fn saved(&self, saved: Saved) -> ChangeNews {
-    let end = Instant::now() + REPORT_PATIENCE;
+    let end = Instant::now() + self.report_patience;
     while Instant::now() < end {
       let is_there = {
         let watcher = lock(&self.watcher);
@@ -258,6 +266,7 @@ pub(crate) fn change(
   folder: Option<PathBuf>,
   watcher: Arc<Mutex<Watcher>>,
   instruction: Instruction,
+  report_patience: Duration,
   runtime: &tokio::runtime::Handle,
 ) -> Change {
   let (tell, news) = mpsc::unbounded_channel();
@@ -271,6 +280,7 @@ pub(crate) fn change(
         expected: Expected::of(&instruction),
         folder,
         id: ChangeId::random().expect("the system gives random numbers"),
+        report_patience,
         watcher,
         watcher_id: shown.map(|shown| shown.watching.id),
       };
@@ -370,6 +380,9 @@ mod tests {
   use super::*;
   use crate::{daemon::way::Way, watcher};
 
+  /// Only a test that hangs waits this long.
+  const LONG: Duration = Duration::from_secs(60);
+
   /// A watcher that Mako follows, and a second way to it that can lose what goes through.
   struct Lab {
     connections: Arc<AtomicUsize>,
@@ -414,6 +427,7 @@ mod tests {
         folder,
         self.watcher.clone(),
         instruction,
+        LONG,
         &tokio::runtime::Handle::current(),
       )
     }
@@ -455,7 +469,7 @@ mod tests {
           sleep(Duration::from_millis(10)).await;
         }
       };
-      timeout(Duration::from_secs(20), until).await.unwrap();
+      timeout(LONG, until).await.unwrap();
     }
   }
 
@@ -478,9 +492,7 @@ mod tests {
   }
 
   async fn next(change: &mut Change) -> Option<ChangeNews> {
-    timeout(Duration::from_secs(20), change.next())
-      .await
-      .expect("no news came")
+    timeout(LONG, change.next()).await.expect("no news came")
   }
 
   /// Passes lines on, and stops at the line with this number, which it drops.
@@ -569,7 +581,7 @@ mod tests {
     async fn it_fails_at_once_without_a_watcher_and_keeps_nothing_for_later() {
       let lab = Lab::start().await;
       let runtime = tokio::runtime::Handle::current();
-      let mut alone = change(None, lab.watcher.clone(), add("Hook"), &runtime);
+      let mut alone = change(None, lab.watcher.clone(), add("Hook"), LONG, &runtime);
       assert_eq!(
         next(&mut alone).await,
         Some(ChangeNews::NotSent(WatcherState::Connecting))
@@ -655,7 +667,7 @@ mod tests {
         let frozen = Arc::new(Mutex::new(lab.watcher.lock().unwrap().clone()));
         let runtime = tokio::runtime::Handle::current();
         let between = Some(lab.folder.path().join("between"));
-        let mut change = change(between, frozen.clone(), add("Hook"), &runtime);
+        let mut change = change(between, frozen.clone(), add("Hook"), LOOK_EVERY, &runtime);
         if mode == Mode::LoseAnswer {
           assert_eq!(next(&mut change).await, Some(ChangeNews::NoAnswer));
           lab.set(Mode::Pass);
@@ -704,7 +716,7 @@ mod tests {
       }));
       let real = Some(lab.folder.path().join("real"));
       let runtime = tokio::runtime::Handle::current();
-      let news = next(&mut change(real, lab.watcher.clone(), replace, &runtime)).await;
+      let news = next(&mut change(real, lab.watcher.clone(), replace, LONG, &runtime)).await;
       assert!(matches!(news, Some(ChangeNews::Saved(_))), "{news:?}");
       assert_ne!(there(), Some((id, version)));
       lab.set(Mode::Pass);
@@ -722,14 +734,16 @@ mod tests {
     async fn it_stops_asking_once_nobody_waits() {
       let lab = Lab::start().await;
       lab.set(Mode::LoseQuestion);
-      let mut change = lab.change(add("Hook"));
+      // The task that asks holds the only other copy of this one, for as long as it runs.
+      let held = Arc::new(Mutex::new(lab.watcher.lock().unwrap().clone()));
+      let between = Some(lab.folder.path().join("between"));
+      let runtime = tokio::runtime::Handle::current();
+      let mut change = change(between, held.clone(), add("Hook"), LONG, &runtime);
       assert_eq!(next(&mut change).await, Some(ChangeNews::NoAnswer));
       lab.until(|| lab.connections.load(Ordering::SeqCst) >= 3).await;
+      assert_eq!(Arc::strong_count(&held), 2);
       drop(change);
-      sleep(ASK_EVERY / 2).await;
-      let asked = lab.connections.load(Ordering::SeqCst);
-      sleep(ASK_EVERY * 2).await;
-      assert_eq!(lab.connections.load(Ordering::SeqCst), asked);
+      lab.until(|| Arc::strong_count(&held) == 1).await;
       lab.running.stop().await;
     }
   }
