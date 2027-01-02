@@ -13,7 +13,7 @@ use mako_config::{
   SystemKeyring, Themes,
 };
 use mako_docs::{Answer, Noted, Notes, Page, Problem, Saved, Stamp};
-use mako_model::{ApprovalId, Averager, Cause, Key, KnownAgent, Look, Reading};
+use mako_model::{Averager, Cause, Key, KnownAgent, Look, Reading};
 use mako_sources::{Approval as Heard, AskKey, Event, KeyMissing, Looks, MOST_EVENTS, Source, Stop};
 use mako_store::{Change, Store};
 use tokio::{
@@ -802,11 +802,15 @@ impl Monitor {
       },
       |store| store.forget(name),
     )?;
-    if note.is_some_and(|note| note.why == LeftReason::Telling)
+    if let Some(note) = note.filter(|note| note.why == LeftReason::Telling)
       && let Some(host) = host
       && let Some(known) = host.approval()
     {
-      self.tell_agent(host, known.clone());
+      let known = KnownAgent {
+        id: note.id,
+        ..known.clone()
+      };
+      self.tell_agent(host, known);
     }
     self.keeper.forget_agent(name);
     self.petitions.host_changed(name);
@@ -883,7 +887,7 @@ impl Monitor {
         }
       };
       let (sender, mut receiver) = mpsc::channel(MOST_EVENTS);
-      let known = host.approval().cloned();
+      let mut known = host.approval().cloned();
       let source = Source::new(host.target())
         .with_approval(known.clone())
         .with_key(AskKey::new(move || ask_key(&*own_key)))
@@ -893,6 +897,7 @@ impl Monitor {
         .with_pace(pace)
         .with_token(token);
       let mut ask = None;
+      let mut has_saved_id = false;
       let mut averager = Averager::default();
       let ingest = async {
         while let Some(event) = receiver.recv().await {
@@ -904,6 +909,7 @@ impl Monitor {
           } = &event
           {
             ask = Some(changes.clone());
+            has_saved_id = false;
           }
           let saved = match event {
             Event::AskingKeyOwner(is_saved) => {
@@ -919,12 +925,19 @@ impl Monitor {
               }
               Ok(())
             }
-            // Two hosts in the list can be one agent, which gave the newer approval through the other one.
+            // Two hosts in the list can be one agent, which gave the newer approval through the other one. Mako saves one
+            // for each connection, so that no agent makes it write all the time. The state has the newest.
             Event::Approval(Heard::Approved(id)) => {
-              if let Some(known) = known.as_ref().filter(|known| known.id != id)
-                && let Err(error) = tokio::task::block_in_place(|| save_approval(&file, &settings, &name, known, id))
-              {
-                log::warn!("{name}: cannot save the new ID of its approval: {error}");
+              if let Some(known) = known.as_mut().filter(|known| known.id != id && !has_saved_id) {
+                has_saved_id = true;
+                let new = KnownAgent {
+                  id,
+                  ..known.clone()
+                };
+                match tokio::task::block_in_place(|| save_approval(&file, &settings, &name, &new)) {
+                  Ok(()) => *known = new,
+                  Err(error) => log::warn!("{name}: cannot save the new ID of its approval: {error}"),
+                }
               }
               Ok(())
             }
@@ -1192,16 +1205,11 @@ fn save_approval(
   settings: &Mutex<Settings>,
   name: &str,
   known: &KnownAgent,
-  id: ApprovalId,
 ) -> Result<(), mako_config::Error> {
   commit(file, settings, |settings| {
     Ok(settings.with_changed_host_by(name, |host| match host.approval() {
       Some(saved) if saved.certificate == known.certificate && saved.key == known.key => {
-        let saved = KnownAgent {
-          id,
-          ..saved.clone()
-        };
-        host.with_approval(Some(saved))
+        host.with_approval(Some(known.clone()))
       }
       _ => host,
     }))
@@ -4485,7 +4493,7 @@ pub mod tests {
         let agent = Host::new("nas", "127.0.0.1:1", SourceType::Agent).unwrap();
         let known = KnownAgent {
           certificate: [1; 32].into(),
-          id: ApprovalId::random().unwrap(),
+          id: mako_model::ApprovalId::random().unwrap(),
           key: [2; 32].into(),
         };
         let approved = agent.clone().with_approval(Some(known.clone()));
@@ -5193,6 +5201,43 @@ pub mod tests {
         agent.script().offer = Some(Offer::Offered);
         agent.hang_up();
         lab.until_approved("box", &again);
+      }
+
+      #[test]
+      fn it_saves_one_new_id_for_each_connection_and_gives_up_the_newest() {
+        let lab = Lab::new();
+        let (agent, _known) = lab.add("box");
+        let approve = || {
+          let known = agent.approve(lab.key.public());
+          lab.until_approved("box", &known);
+          known
+        };
+        let first = approve();
+        wait("the new ID was not saved", || lab.saved("box").as_ref() == Some(&first));
+        // Once Mako shows the last one, it is done with those before.
+        let last = [approve(), approve(), approve()].into_iter().last().unwrap();
+        assert_eq!(lab.saved("box"), Some(first));
+        agent.hang_up();
+        wait("the last ID was not saved", || lab.saved("box").as_ref() == Some(&last));
+
+        for removes in [false, true] {
+          // One of these at least is not saved.
+          let newest = [approve(), approve()].into_iter().last().unwrap();
+          assert!(lab.saved("box").unwrap() != newest);
+          if removes {
+            let seen = crate::SeenApproval::of(&lab.state("box"));
+            lab.monitor.remove_approved_host("box", &seen, true).unwrap();
+            wait("still approved", || agent.script().approved.is_empty());
+          } else {
+            let end = lab.monitor.give_up_approval("box", newest.id);
+            assert_eq!(end, crate::GiveUpEnd::Gone);
+            assert!(agent.script().approved.is_empty());
+            assert_eq!(lab.saved("box"), None);
+            lab.monitor.remove_host("box").unwrap();
+            let known = agent.approve(lab.key.public());
+            lab.add_with("box", &agent, Some(known));
+          }
+        }
       }
 
       /// Only an agent that says that it does not look makes Mako forget the last look.

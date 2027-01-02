@@ -118,17 +118,19 @@ impl Monitor {
 
   /// Forgets the approval of each host that is this agent. The caller holds the lock on changes.
   fn forget_agent(&self, known: &KnownAgent) -> Result<(), Error> {
+    // A newer approval of the same agent stays. The settings can have an older ID than the agent said last.
+    let is_same = |name: &String| {
+      let state = self.state(name);
+      state.is_some_and(|state| state.host().approval().is_some_and(|shown| shown.id == known.id))
+    };
     let names: Vec<String> = with_agent(&self.settings(), known)
       .map(|host| host.name().clone())
+      .filter(is_same)
       .collect();
     let settings = self.update_settings(|settings| {
-      names.iter().fold(settings, |settings, name| {
-        settings.with_changed_host_by(name, |host| {
-          // A newer approval of the same agent stays.
-          let is_same = host.approval().is_some_and(|saved| saved.id == known.id);
-          if is_same { host.with_approval(None) } else { host }
-        })
-      })
+      names
+        .iter()
+        .fold(settings, |settings, name| settings.without_approval(name))
     })?;
     for name in names {
       self.stop_watch(&name);
@@ -186,7 +188,8 @@ pub fn left_behind(settings: &Settings, state: &HostState, why: LeftReason) -> O
     .hosts()
     .iter()
     .find(|host| host.name() == state.host().name())?;
-  let known = host.approval()?;
+  // The agent can have said a newer ID than the saved one.
+  let known = host.approval().and(state.host().approval())?;
   // Another host in the list still uses it.
   if !same_agent(settings, host.name()).is_empty() {
     return None;
