@@ -1,9 +1,12 @@
 use std::{collections::HashMap, fmt};
 
 use getset::{CopyGetters, Getters, WithSetters};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-use crate::baseline::STARTERS;
+use crate::{
+  baseline::STARTERS,
+  names::{clean_name, clean_reason},
+};
 
 /// A container, or an app of TrueNAS.
 #[derive(Clone, CopyGetters, Debug, Default, Deserialize, Eq, Getters, PartialEq, Serialize, WithSetters)]
@@ -35,6 +38,19 @@ pub struct Container {
 }
 
 impl Container {
+  pub(crate) fn clean_names(&mut self) {
+    clean_name(&mut self.name);
+    let texts = [
+      &mut self.description,
+      &mut self.digest,
+      &mut self.image,
+      &mut self.revision,
+      &mut self.version,
+    ];
+    texts.into_iter().flatten().for_each(clean_name);
+    self.ports.iter_mut().for_each(Port::clean_names);
+  }
+
   /// The image with its tag, or nothing when the host gives no image.
   pub fn image_name(&self) -> Option<String> {
     let image = self.image.as_ref()?;
@@ -90,10 +106,28 @@ pub struct Facts {
   system: Part<String>,
 }
 
+impl Facts {
+  fn clean_names(&mut self) {
+    for list in [&mut self.addresses, &mut self.gpus] {
+      list.clean(|names| names.iter_mut().for_each(clean_name));
+    }
+    for name in [&mut self.computer, &mut self.cpu, &mut self.kernel, &mut self.system] {
+      name.clean(clean_name);
+    }
+    self
+      .disks
+      .clean(|disks| disks.iter_mut().for_each(|disk| clean_name(&mut disk.name)));
+    self.memory.clean(|_| {});
+  }
+}
+
 /// What a host is and what runs on it. Unlike a `Snapshot`, two looks at a host that did not change give the same one.
+///
+/// To read one cleans its names, since a Mako or an agent from before saved and sent them as they came. `remote` lets
+/// the traits below do that around what serde derives.
 #[derive(Clone, Debug, Default, Deserialize, Eq, Getters, PartialEq, Serialize, WithSetters)]
 #[getset(get = "pub", set_with = "pub")]
-#[serde(default)]
+#[serde(default, remote = "Self")]
 pub struct Inventory {
   /// The apps of a TrueNAS host.
   apps: Part<Vec<Container>>,
@@ -130,6 +164,38 @@ impl Inventory {
       .with_facts(facts)
       .with_ports(ports(self.ports(), before, shown.ports()))
       .with_software(kept_sources(self.software(), shown.software()))
+  }
+
+  /// Makes each name that the host sent one short line, as `Snapshot::with_clean_names` does.
+  #[must_use]
+  pub fn with_clean_names(mut self) -> Self {
+    let clean_all = |list: &mut Vec<Container>| list.iter_mut().for_each(Container::clean_names);
+    self.apps.clean(clean_all);
+    for source in &mut self.containers {
+      clean_name(&mut source.name);
+      source.items.clean(clean_all);
+    }
+    self.facts.clean_names();
+    self.ports.clean(|ports| ports.iter_mut().for_each(Port::clean_names));
+    for source in &mut self.software {
+      clean_name(&mut source.name);
+      source
+        .items
+        .clean(|packages| packages.iter_mut().for_each(Package::clean_names));
+    }
+    self
+  }
+}
+
+impl<'de> Deserialize<'de> for Inventory {
+  fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+    Self::deserialize(deserializer).map(Self::with_clean_names)
+  }
+}
+
+impl Serialize for Inventory {
+  fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+    Self::serialize(self, serializer)
   }
 }
 
@@ -183,6 +249,11 @@ impl Package {
       version,
     }
   }
+
+  pub(crate) fn clean_names(&mut self) {
+    clean_name(&mut self.name);
+    self.version.iter_mut().for_each(clean_name);
+  }
 }
 
 /// One part of an inventory, or why it is not there.
@@ -216,6 +287,14 @@ impl<T> Part<T> {
       _ => None,
     }
   }
+
+  fn clean(&mut self, clean: impl FnOnce(&mut T)) {
+    match self {
+      Self::Failed(reason) | Self::NoAccess(reason) => clean_reason(reason),
+      Self::Missing | Self::NotOffered => {}
+      Self::Read(value) => clean(value),
+    }
+  }
 }
 
 /// A port that listens.
@@ -239,6 +318,13 @@ impl Port {
       program: None,
       protocol,
       reach,
+    }
+  }
+
+  pub(crate) fn clean_names(&mut self) {
+    self.program.iter_mut().for_each(clean_name);
+    if let Reach::Addresses(addresses) = &mut self.reach {
+      addresses.iter_mut().for_each(clean_name);
     }
   }
 
@@ -447,6 +533,58 @@ mod tests {
           if let Part::Read(ports) = look.ports() {
             before.clone_from(ports);
           }
+        }
+      }
+    }
+
+    mod with_clean_names {
+      use pretty_assertions::assert_eq;
+      use serde_json::{Value, json};
+
+      use super::*;
+
+      const MARKED: &str = "na\n\u{202e}me";
+
+      /// An inventory that has this in the place of each text.
+      fn inventory(name: &str) -> Value {
+        let read = |value: Value| json!({"state": "read", "value": value});
+        let port = json!({"number": 22, "program": name, "protocol": "tcp",
+          "reach": {"from": "addresses", "addresses": [name]}});
+        let container = json!({"description": name, "digest": name, "image": name, "is_running": true, "name": name,
+          "ports": [port], "revision": name, "version": name});
+        let package = json!({"is_chosen": true, "name": name, "version": name});
+        json!({
+          "apps": read(json!([container])),
+          "containers": [{"items": read(json!([container])), "name": name}],
+          "facts": {
+            "addresses": read(json!([name])),
+            "computer": read(json!(name)),
+            "cpu": read(json!(name)),
+            "disks": read(json!([{"name": name, "size": 1}])),
+            "gpus": read(json!([name])),
+            "kernel": read(json!(name)),
+            "memory": {"state": "failed", "value": name},
+            "system": {"state": "no_access", "value": name},
+          },
+          "ports": read(json!([port])),
+          "software": [{"items": read(json!([package])), "name": name}],
+        })
+      }
+
+      #[test]
+      fn it_cleans_every_text_of_one_that_was_saved_before() {
+        let text = inventory(MARKED).to_string();
+        let read: Inventory = serde_json::from_str(&text).unwrap();
+        let cleaned = serde_json::to_string(&read).unwrap();
+        assert!(!cleaned.contains("\\n") && !cleaned.contains('\u{202e}'), "{cleaned}");
+        assert_eq!(cleaned.matches("\"na me").count(), text.matches("\"na\\n").count());
+      }
+
+      #[test]
+      fn it_leaves_names_that_are_fine() {
+        for name in ["nginx", " two  spaces "] {
+          let read: Inventory = serde_json::from_value(inventory(name)).unwrap();
+          assert_eq!(serde_json::to_value(&read).unwrap(), inventory(name));
         }
       }
     }

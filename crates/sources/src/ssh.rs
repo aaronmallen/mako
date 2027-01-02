@@ -144,7 +144,8 @@ pub async fn run(program: &Path, host: &Target, pace: &mut Pace, reporter: &mut 
                 reporter.send(Event::Connected("key login · no agent".into())).await;
                 connected = true;
               }
-              reporter.send(Event::Snapshot(Box::new(snapshot.with_latency(ping.latency(Instant::now()))))).await;
+              let snapshot = snapshot.with_latency(ping.latency(Instant::now())).with_clean_names();
+              reporter.send(Event::Snapshot(Box::new(snapshot))).await;
             }
             if matches!(group, Group::All | Group::Quick) {
               // Counts from here, since a slow listener is no fault of the host.
@@ -183,7 +184,7 @@ pub async fn run(program: &Path, host: &Target, pace: &mut Pace, reporter: &mut 
         outgoing.extend_from_slice(group.request().as_bytes());
       },
       result = &mut next, if connected => {
-        reporter.look(result).await;
+        reporter.look(result.map(Inventory::with_clean_names)).await;
         next.set(look(program, host, reporter.looks()));
       }
     }
@@ -990,6 +991,71 @@ Host key verification failed.\r
     #[tokio::test]
     async fn it_measures_both_ways_over_one_session_with_or_without_a_port() {
       tokio::join!(exchange("alias"), exchange("alias:2222"));
+    }
+
+    #[tokio::test]
+    async fn it_takes_each_name_of_a_host_as_one_short_line() {
+      let folder = tempfile::tempdir().unwrap();
+      let ssh = stand_in::StandIn::new(folder.path());
+      let answer = [
+        "@@ stat",
+        "cpu 1 1 1 1 1 1 1 1",
+        "@@ load",
+        "1 1 1",
+        "@@ volumes",
+        "Filesystem Type 1024-blocks Used Available Capacity Mounted on",
+        "/dev/sda1 ext4 100 40 60 40% /media/ta\u{202e}nk",
+        "/dev/sdb1 ext4 200 40 160 20% /media/my  disk",
+      ];
+      // The same program answers a look, which does not start with a request.
+      std::fs::write(
+        folder.path().join("reading"),
+        answer.map(|line| format!("all |{line}\n")).concat(),
+      )
+      .unwrap();
+      let look = "@@ on Linux\n@@ kernel\n 6.1\u{202e}\n 0\n@@ end\n";
+      std::fs::write(folder.path().join("look"), look).unwrap();
+      ssh.run(&format!(
+        r#"
+        cd '{}'
+        while read -r line; do
+          if [ "$line" = serve ]; then
+            echo '@@ ready Linux'
+            count=0
+            while read -r word rest; do
+              [ "$word $rest" != 'read all' ] || {{ count=$((count + 1)); printf 'all %s\n' '<' '|@@ uptime' "|$count 1"; cat reading; echo 'all >'; }}
+            done
+            exit
+          fi
+        done
+        cat look"#,
+        folder.path().display()
+      ));
+      let (sender, mut receiver) = mpsc::channel(MOST_EVENTS);
+      let source = crate::Source::new(Target::new("pi", "pi.lan", SourceType::Ssh))
+        .with_looks(Looks::after(None))
+        .with_ssh(ssh.path());
+      let task = tokio::spawn(source.run(sender));
+      let (mut volumes, mut kernel) = (None, None);
+      while volumes.is_none() || kernel.is_none() {
+        match timeout(LONG, receiver.recv()).await.unwrap().unwrap() {
+          Event::Connected(_) => {}
+          Event::Look(look) => kernel = look.unwrap().inventory().facts().kernel().read().cloned(),
+          Event::Snapshot(snapshot) => {
+            let names = snapshot.volumes().iter().map(|volume| volume.name().clone());
+            volumes = Some(names.collect::<Vec<_>>());
+          }
+          other => panic!("{other:?}"),
+        }
+      }
+      task.abort();
+      let (volumes, kernel) = (volumes.unwrap(), kernel.unwrap());
+      assert!(
+        volumes.iter().any(|name| name.starts_with("/media/tank…")),
+        "{volumes:?}"
+      );
+      assert!(volumes.iter().any(|name| name.starts_with("/media/my ")), "{volumes:?}");
+      assert!(kernel.starts_with("6.1…"), "{kernel:?}");
     }
 
     #[tokio::test]

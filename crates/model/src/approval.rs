@@ -368,7 +368,7 @@ pub fn clean_name(name: &str) -> String {
 }
 
 /// Hashes the parts with their lengths, so that no other parts give the same bytes.
-fn hash(label: &str, parts: &[&[u8]]) -> Bytes<32> {
+pub(crate) fn hash(label: &str, parts: &[&[u8]]) -> Bytes<32> {
   let mut bytes = Vec::new();
   for part in [label.as_bytes()].iter().chain(parts) {
     bytes.extend_from_slice(&(part.len() as u64).to_be_bytes());
@@ -380,7 +380,7 @@ fn hash(label: &str, parts: &[&[u8]]) -> Bytes<32> {
 }
 
 /// Whether a character shows nothing itself, such as one that turns the direction of the text after it.
-const fn is_hidden(character: char) -> bool {
+pub(crate) const fn is_hidden(character: char) -> bool {
   matches!(
     character,
     '\u{ad}'

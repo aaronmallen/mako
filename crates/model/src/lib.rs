@@ -6,6 +6,7 @@ mod entry;
 mod health;
 mod inventory;
 mod metric;
+mod names;
 mod protocol;
 mod random;
 mod reading;

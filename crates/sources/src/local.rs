@@ -175,10 +175,10 @@ async fn read(readers: &mut Readers, pace: &mut Pace, reporter: &mut Reporter) -
           reporter.send(Event::Connected("read directly · no agent".into())).await;
           connected = true;
         }
-        reporter.send(Event::Snapshot(Box::new(snapshot.with_latency(Latency::Local)))).await;
+        reporter.send(Event::Snapshot(Box::new(snapshot.with_latency(Latency::Local).with_clean_names()))).await;
       }
       result = &mut next, if connected => {
-        reporter.look(result).await;
+        reporter.look(result.map(Inventory::with_clean_names)).await;
         next.set(look(reporter.looks()));
       }
     }

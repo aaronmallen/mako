@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::{Bytes, Cause, Condition, ItemId, RuleMetric, Sensor};
+use crate::{Bytes, Cause, Condition, ItemId, RuleMetric, Sensor, names::read_name};
 
 /// One alert that is open, and the facts that may be told about it.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -53,19 +53,23 @@ pub enum Trouble {
     newest: String,
   },
   AppCrashed {
+    #[serde(deserialize_with = "read_name")]
     app: String,
   },
   AppNeedsAction {
+    #[serde(deserialize_with = "read_name")]
     app: String,
   },
   /// TrueNAS reports a newer version of an app. It does not always say which one.
   AppUpdate {
+    #[serde(deserialize_with = "read_name")]
     app: String,
     current: Option<String>,
     newest: Option<String>,
   },
   /// One disk or pool, by the name that Mako shows.
   DiskFull {
+    #[serde(deserialize_with = "read_name")]
     disk: String,
     limit: f64,
     value: Option<f64>,
@@ -198,6 +202,28 @@ mod tests {
 
   mod trouble {
     use super::*;
+
+    mod deserialize {
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+      use crate::{Snapshot, Volume};
+
+      #[test]
+      fn it_names_a_disk_as_a_new_reading_does() {
+        for name in ["tank", " my  disk ", "tank\n\u{202e}"] {
+          let saved = serde_json::json!({"disk_full": {"disk": name, "limit": 90.0, "value": 95.0}});
+          let Trouble::DiskFull {
+            disk, ..
+          } = serde_json::from_value(saved).unwrap()
+          else {
+            panic!("another trouble");
+          };
+          let reading = Snapshot::default().with_volumes(vec![Volume::new(name, 95, 100)]);
+          assert_eq!(&disk, reading.with_clean_names().volumes()[0].name());
+        }
+      }
+    }
 
     mod set_condition {
       use pretty_assertions::assert_eq;

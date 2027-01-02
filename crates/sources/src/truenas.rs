@@ -10,7 +10,7 @@ use std::{collections::HashMap, time::Duration};
 
 use client::{Client, NEWEST};
 use look::Look;
-use mako_model::{CacheType, Interface, Latency, Memory, Reading, Snapshot, Target, Tasks, Volume};
+use mako_model::{CacheType, Interface, Inventory, Latency, Memory, Reading, Snapshot, Target, Tasks, Volume};
 use model::{AppStats, Application, Container, ContainerStats, Cpu, Metrics, SystemInfo};
 use serde_json::{Value, json};
 use tokio::{
@@ -320,13 +320,14 @@ async fn stream(
     if look.as_ref().is_some_and(Look::is_done)
       && let Some(look) = look.take()
     {
-      reporter.look(look.finish()).await;
+      reporter.look(look.finish().map(Inventory::with_clean_names)).await;
     }
     let looks = reporter.looks();
     tokio::select! {
       () = looks.due(), if has_stats && look.is_none() => look = Some(Look::start(client).await?),
       () = async { if let Some(look) = &look { look.end().await } }, if look.is_some() => {
-        reporter.look(look.take().map_or_else(|| Err(String::new()), Look::finish)).await;
+        let result = look.take().map_or_else(|| Err(String::new()), Look::finish);
+        reporter.look(result.map(Inventory::with_clean_names)).await;
       }
       now = refresh.tick() => {
         requests.retain(|(_, _, asked)| now - *asked < PATIENCE);
@@ -367,7 +368,8 @@ async fn stream(
             has_stats = true;
             let now = Instant::now();
             let latency = client.ping.as_ref().map_or(Latency::NoAnswer, |ping| ping.latency(now));
-            reporter.send(Event::Snapshot(Box::new(state.snapshot(&metrics).with_latency(latency)))).await;
+            let snapshot = state.snapshot(&metrics).with_latency(latency).with_clean_names();
+            reporter.send(Event::Snapshot(Box::new(snapshot))).await;
             // Counts from here, since a slow listener is no fault of the host.
             updated = Instant::now();
           }
@@ -673,6 +675,42 @@ mod tests {
         })
         .await;
         assert_eq!(nas.calls("container.query"), 1);
+      }
+    }
+
+    #[tokio::test]
+    async fn it_cleans_the_names_in_a_reading_and_in_a_look() {
+      let nas = StandIn::start(OLDER).await;
+      nas.on("app.query", |_| {
+        let app = |name: &str| json!({"name":name,"state":"RUNNING","version":"1.0"});
+        Answer::Result(json!([app("photos"), app("pho\u{202e}tos\n")]))
+      });
+      let host = Target::new("nas", &nas.address, SourceType::TrueNas).with_key_owner(Some(OWNER.into()));
+      let (sender, mut receiver) = mpsc::channel(MOST_EVENTS);
+      let source = Source::new(host)
+        .with_looks(crate::Looks::after(None))
+        .with_token(Some(Zeroizing::new(KEY.into())));
+      let task = tokio::spawn(source.run(sender));
+      let (mut live, mut looked) = (None, None);
+      while live.is_none() || looked.is_none() {
+        match timeout(LONG, receiver.recv()).await.unwrap().unwrap() {
+          Event::Look(look) => {
+            let look = look.unwrap();
+            let apps = look.inventory().apps().read().unwrap().iter();
+            looked = Some(apps.map(|app| app.name().clone()).collect::<Vec<_>>());
+          }
+          Event::Snapshot(snapshot) => {
+            let names = |apps: &[mako_model::App]| apps.iter().map(|app| app.name().clone()).collect::<Vec<_>>();
+            live = live.or_else(|| snapshot.apps().map(names));
+          }
+          _ => {}
+        }
+      }
+      task.abort();
+      for mut names in [live.unwrap(), looked.unwrap()] {
+        names.sort();
+        assert_eq!(names[0], "photos");
+        assert!(names[1].starts_with("photos…"), "{names:?}");
       }
     }
 

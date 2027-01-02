@@ -3,7 +3,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-  Container, Disk, Entry, EntryKind, Inventory, Line, Look, Package, Part, Port, Sign, inventory::by_key, size,
+  Container, Disk, Entry, EntryKind, Inventory, Line, Look, Package, Part, Port, Sign, inventory::by_key,
+  names::clean_name, size,
 };
 
 /// Some systems count only the memory that the kernel leaves over, which moves a little with each kernel. Less than this
@@ -42,8 +43,9 @@ impl Baseline {
       found.marks.push(Entry::new(EntryKind::Started, look.at(), look.at()));
     }
     let mut next = self.clone();
+    next.clean_names();
     next.has_started = true;
-    let inventory = look.inventory();
+    let inventory = &look.inventory().clone().with_clean_names();
     for source in inventory.software() {
       let known = next.software.remove(source.name());
       let name = format!("Packages of {}", source.name());
@@ -79,6 +81,32 @@ impl Baseline {
   /// Whether another look that finds the same would change nothing but the time.
   pub const fn is_settled(&self) -> bool {
     self.has_started && self.waiting.is_empty()
+  }
+
+  /// Names all as a new look does. One saved before can hold names as the host sent them, and would look changed.
+  fn clean_names(&mut self) {
+    let containers = self.apps.iter_mut().chain(self.containers.values_mut());
+    containers
+      .flat_map(|known| &mut known.value)
+      .for_each(Container::clean_names);
+    for (fact, known) in &mut self.facts {
+      for value in &mut known.value {
+        // A new look cleans the name of a disk before its size comes behind it.
+        let sized = value.rsplit_once(", ");
+        if let Some((name, size)) = sized.filter(|(_, size)| *fact == Fact::Disk && size.ends_with("iB")) {
+          let mut name = name.to_owned();
+          clean_name(&mut name);
+          *value = format!("{name}, {size}");
+        } else {
+          clean_name(value);
+        }
+      }
+    }
+    let packages = self.software.values_mut().flat_map(|known| &mut known.value);
+    packages.for_each(Package::clean_names);
+    let ports = self.ports.iter_mut().flat_map(|known| &mut known.value);
+    let waiting = self.waiting.iter_mut().map(|waiting| &mut waiting.port);
+    ports.chain(waiting).for_each(Port::clean_names);
   }
 
   /// Takes a port as open once two looks in a row saw it, and as closed once two in a row did not.
@@ -613,6 +641,52 @@ mod tests {
         let lines = lines.chain(others);
         let lines = lines.map(|(line, kind)| format!("{window}{kind} {} {}", line.sign(), line.text()));
         lines.chain(mark).collect()
+      }
+
+      /// Mako and the agent saved the names as they came before they cleaned them.
+      #[test]
+      fn it_finds_nothing_after_a_look_that_was_saved_with_marks_in_its_names() {
+        for name in ["na\n\u{202e}me", &"a".repeat(300), &"b".repeat(256), " two  spaces "] {
+          let port = Port::new(22, Protocol::Tcp, Reach::Any).with_program(Some(name.into()));
+          let facts = Facts::default()
+            .with_disks(Part::Read(vec![Disk::new(name, Some(1 << 40)), Disk::new(name, None)]))
+            .with_system(Part::Read(name.into()));
+          let inventory = Inventory::default()
+            .with_apps(Part::Read(vec![container(name, name, name)]))
+            .with_containers(vec![Source::new(
+              "Docker",
+              Part::Read(vec![container(name, name, name)]),
+            )])
+            .with_facts(facts)
+            .with_ports(Part::Read(vec![port]))
+            .with_software(vec![Source::new(
+              "apt",
+              Part::Read(vec![Package::new(name, Some(name.into()), None)]),
+            )]);
+          let look = Look::new(2, inventory.clone());
+          let (clean, _) = Baseline::default().compare(&look).0.compare(&look);
+          // The same look as a Mako from before saved it, with each name as it came.
+          let as_it_came = |known: &mut Known<Vec<Container>>| known.value = vec![container(name, name, name)];
+          let mut saved = clean.clone();
+          saved.apps.iter_mut().for_each(as_it_came);
+          saved.containers.values_mut().for_each(as_it_came);
+          saved
+            .ports
+            .iter_mut()
+            .for_each(|known| known.value = inventory.ports().read().unwrap().clone());
+          saved
+            .software
+            .values_mut()
+            .for_each(|known| known.value = vec![Package::new(name, Some(name.into()), None)]);
+          for (fact, values) in super::super::super::facts(&inventory, 0) {
+            if let Some((known, values)) = saved.facts.get_mut(&fact).zip(values) {
+              known.value = values;
+            }
+          }
+          let (next, entries) = saved.compare(&look);
+          assert_eq!(entries, [], "{name:?}");
+          assert_eq!(next, clean);
+        }
       }
 
       #[test]

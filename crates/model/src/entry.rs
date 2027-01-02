@@ -3,6 +3,8 @@ use std::fmt;
 use getset::{CopyGetters, Getters, WithSetters};
 use serde::{Deserialize, Serialize};
 
+use crate::names::{clean_line, clean_name};
+
 /// What one look at a host found, as the change log keeps it.
 ///
 /// Its lines are words already, so that a Mako can keep a kind of change that it does not know.
@@ -38,6 +40,17 @@ impl Entry {
       others: Vec::new(),
       to: to.max(from),
     }
+  }
+
+  /// Makes each text one short line, as `Snapshot::with_clean_names` does.
+  #[must_use]
+  pub fn with_clean_names(mut self) -> Self {
+    if let EntryKind::Known(parts) = &mut self.kind {
+      parts.iter_mut().for_each(clean_name);
+    }
+    let lines = self.lines.iter_mut().chain(&mut self.others);
+    lines.for_each(|line| clean_line(&mut line.text));
+    self
   }
 }
 

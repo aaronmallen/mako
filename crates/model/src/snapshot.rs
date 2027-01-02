@@ -1,7 +1,10 @@
 use getset::{CopyGetters, Getters, WithSetters};
 use serde::{Deserialize, Serialize};
 
-use crate::Reading;
+use crate::{
+  Reading,
+  names::{clean_name, clean_reason},
+};
 
 #[derive(Clone, CopyGetters, Debug, Default, Deserialize, Getters, PartialEq, Serialize, WithSetters)]
 #[getset(set_with = "pub")]
@@ -39,6 +42,12 @@ impl App {
       .update
       .as_deref()
       .filter(|update| !update.is_empty() && ![Self::NEWER_IMAGE, Self::NEWER_VERSION].contains(update))
+  }
+
+  fn clean_names(&mut self) {
+    clean_name(&mut self.name);
+    clean_name(&mut self.version);
+    self.update.iter_mut().for_each(clean_name);
   }
 }
 
@@ -353,6 +362,30 @@ impl Snapshot {
       .with_load(self.load.map(|[one, ..]| one))
       .with_memory(percent(self.memory.used.into(), self.memory.total.into()))
       .with_upload(Some(sum(Interface::upload)))
+  }
+
+  /// Makes each name that the host sent one short line. Two names that differ stay two, and one that is fine stays as it
+  /// is.
+  #[must_use]
+  pub fn with_clean_names(mut self) -> Self {
+    match &mut self.tasks {
+      Tasks::Apps(apps) => apps.iter_mut().for_each(App::clean_names),
+      Tasks::Processes(processes) => {
+        for process in processes {
+          clean_name(&mut process.name);
+          clean_name(&mut process.user);
+        }
+      }
+    }
+    self.containers.iter_mut().flatten().for_each(App::clean_names);
+    self.gpus.iter_mut().for_each(|gpu| clean_name(&mut gpu.name));
+    self
+      .interfaces
+      .iter_mut()
+      .for_each(|interface| clean_name(&mut interface.name));
+    self.update_error.iter_mut().for_each(clean_reason);
+    self.volumes.iter_mut().for_each(|volume| clean_name(&mut volume.name));
+    self
   }
 
   /// Takes the temperature of the whole CPU and that of each core. One that is zero or not a number counts as none.
@@ -694,6 +727,48 @@ mod tests {
         assert_eq!(reading.download(), Some(15.0));
         assert_eq!(reading.upload(), Some(3.0));
         assert_eq!(reading.gpu(), Some(70.0));
+      }
+    }
+
+    mod with_clean_names {
+      use pretty_assertions::assert_eq;
+      use serde_json::{Value, json};
+
+      use super::*;
+
+      const MARKED: &str = "na\n\u{202e}me";
+
+      fn snapshot(name: &str) -> Value {
+        let app = json!({"name": name, "update": name, "version": name});
+        json!({
+          "containers": [app],
+          "gpus": [{"name": name, "usage": 1.0}],
+          "interfaces": [{"download": 7.0, "name": name, "upload": 3.0}],
+          "tasks": {"type": "apps", "items": [app]},
+          "update_error": name,
+          "volumes": [{"name": name, "total": 100, "used": 40}],
+        })
+      }
+
+      #[test]
+      fn it_cleans_every_name() {
+        let processes = json!({"tasks": {"type": "processes", "items": [
+          {"cpu": 1.0, "memory": 2, "name": MARKED, "pid": 7, "user": MARKED}
+        ]}});
+        for (sent, count) in [(snapshot(MARKED), 10), (processes, 2)] {
+          let sent: Snapshot = serde_json::from_value(sent).unwrap();
+          let text = serde_json::to_string(&sent.with_clean_names()).unwrap();
+          assert!(!text.contains("\\n") && !text.contains('\u{202e}'), "{text}");
+          assert_eq!(text.matches("\"na me").count(), count, "{text}");
+        }
+      }
+
+      #[test]
+      fn it_leaves_names_that_are_fine() {
+        for name in ["tank", " two  spaces "] {
+          let sent: Snapshot = serde_json::from_value(snapshot(name)).unwrap();
+          assert_eq!(sent.clone().with_clean_names(), sent);
+        }
       }
     }
 

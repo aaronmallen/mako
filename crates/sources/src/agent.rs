@@ -263,7 +263,7 @@ pub async fn run(
       } => {
         let entries = entries.into_iter().map(|entry| {
           let (from, to) = (entry.from().saturating_add(behind), entry.to().saturating_add(behind));
-          entry.with_from(from).with_to(to)
+          entry.with_from(from).with_to(to).with_clean_names()
         });
         reporter
           .send(Event::Changes {
@@ -310,14 +310,13 @@ pub async fn run(
           // An agent at 26.12.4 or older sends the Data volume too at times.
           let volumes = snapshot.volumes().iter().filter(|volume| volume.name() != DATA_VOLUME);
           let volumes = volumes.cloned().collect();
-          let update_error = snapshot.update_error().as_deref().map(clean_reason);
           reporter
             .send(Event::Snapshot(Box::new(
               snapshot
                 .with_at(at)
                 .with_latency(ping.latency(now))
-                .with_update_error(update_error)
-                .with_volumes(volumes),
+                .with_volumes(volumes)
+                .with_clean_names(),
             )))
             .await;
         }
@@ -357,7 +356,9 @@ fn clean_reason(reason: &str) -> String {
 /// never counts as an older or a newer one.
 fn clean_version(version: &str) -> String {
   let cleaned = mako_model::clean(version, VERSION_LIMIT);
-  if cleaned == version {
+  if cleaned.is_empty() {
+    "unknown".into()
+  } else if cleaned == version {
     cleaned
   } else {
     format!("{cleaned}…")
@@ -1051,7 +1052,10 @@ pub mod stand_in {
 
 #[cfg(test)]
 mod tests {
-  use mako_model::{Cause, Entry, EntryKind, Inventory, Latency, Look, Reading, Snapshot, SourceType, Volume};
+  use mako_model::{
+    Cause, Container, Entry, EntryKind, Inventory, Latency, Line, Look, Part, Reading, Sign, Snapshot, SourceType,
+    Volume,
+  };
   use tokio::{io::AsyncReadExt, sync::mpsc};
 
   use super::*;
@@ -1646,6 +1650,9 @@ mod tests {
       for (version, shown) in [
         ("26.12.3", "26.12.3".to_owned()),
         ("27.1.0-beta.1+a1b2c3", "27.1.0-beta.1+a1b2c3".to_owned()),
+        // Else a notice says "Version  still runs".
+        ("", "unknown".to_owned()),
+        ("\n", "unknown".to_owned()),
         // What is left of these would read as a version.
         ("26.12.3\n", "26.12.3…".to_owned()),
         ("\u{202e}26.12.3", "26.12.3…".to_owned()),
@@ -1705,6 +1712,65 @@ mod tests {
         }
         task.abort();
       }
+    }
+
+    #[tokio::test]
+    async fn it_takes_each_name_of_a_host_as_one_short_line() {
+      let marked = "card\r\n\u{202e}";
+      let names = [format!("{marked}{}", "b".repeat(5000)), marked.into(), "card".into()];
+      let agent = stand_in::StandIn::start("26.12.5", None).await;
+      agent.script().snapshot = Snapshot::default()
+        .with_gpus(names.iter().map(|name| mako_model::Gpu::new(name, 1.0)).collect())
+        .with_volumes(vec![mako_model::Volume::new(" my  disk ", 1, 2)]);
+      let containers = names.iter().map(|name| Container::default().with_name(name.clone()));
+      let inventory = Inventory::default().with_apps(Part::Read(containers.collect()));
+      let line = Line::new(Sign::Came, format!("App came: {marked}"));
+      let entry = Entry::new(EntryKind::Changes, 1, 2).with_id("a1-1".into());
+      agent.look(Look::new(2, inventory), [entry.with_lines(vec![line])]);
+      let host = Target::new("box", &agent.address, SourceType::Agent);
+      let (sender, mut events) = mpsc::channel(MOST_EVENTS);
+      let source = crate::Source::new(host).with_looks(crate::Looks::after(None));
+      let task = tokio::spawn(source.run(sender));
+      let check = |shown: Vec<&str>| {
+        assert!(
+          shown[0].starts_with("card bbb") && shown[0].chars().count() == 256,
+          "{shown:?}"
+        );
+        assert!(
+          shown[1].starts_with("card…") && !shown[1].contains('\u{202e}'),
+          "{shown:?}"
+        );
+        assert_eq!(shown[2], "card");
+      };
+      let (mut has_snapshot, mut has_look, mut has_changes) = (false, false, false);
+      while !(has_snapshot && has_look && has_changes) {
+        match timeout(LONG, events.recv()).await.unwrap().unwrap() {
+          Event::Agent {
+            changes, ..
+          } => changes.send(None).unwrap(),
+          Event::Snapshot(snapshot) => {
+            check(snapshot.gpus().iter().map(mako_model::Gpu::name).collect());
+            assert_eq!(snapshot.volumes()[0].name(), " my  disk ");
+            has_snapshot = true;
+          }
+          Event::Look(look) => {
+            let look = look.unwrap();
+            let apps = look.inventory().apps().read().unwrap();
+            check(apps.iter().map(|app| app.name().as_str()).collect());
+            has_look = true;
+          }
+          // The last part is empty.
+          Event::Changes {
+            entries, ..
+          } if !entries.is_empty() => {
+            let text = entries[0].lines()[0].text();
+            assert!(text.starts_with("App came: card…"), "{text:?}");
+            has_changes = true;
+          }
+          _ => {}
+        }
+      }
+      task.abort();
     }
 
     /// Readings wait while this computer sleeps, and a host can be slow for longer than five minutes.
