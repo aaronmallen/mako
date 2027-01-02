@@ -2115,6 +2115,62 @@ pub mod tests {
         }
       }
 
+      /// Before its approval, another computer could answer for the agent and send an entry with any number.
+      #[test]
+      fn it_adds_what_a_false_entry_kept_out_of_the_log() {
+        let mut lab = super::Lab::new();
+        let docs = tempfile::tempdir().unwrap();
+        let folder = Some(docs.path().to_owned());
+        lab
+          .monitor
+          .update_settings(|settings| settings.with_docs(folder))
+          .unwrap();
+        let log = || std::fs::read_to_string(docs.path().join("box/log.md")).unwrap_or_default();
+        let look = |at| Look::new(at, Inventory::default());
+        let agent = lab.agent();
+        agent.look(look(1), [entry(1), entry(2), entry(1_000_000)]);
+        lab.add_with("box", &agent, None);
+        lab
+          .monitor
+          .wait_until("the false entry", || log().contains("tool-1000000"));
+        agent.script().entries.pop();
+        agent.look(look(2), [entry(3)]);
+        let known = agent.approve(lab.key.public());
+        let settings = lab.monitor.update_settings(|settings| {
+          settings.with_changed_host_by("box", |host| host.with_approval(Some(known.clone())))
+        });
+        lab.monitor.stop_watch("box");
+        lab.monitor.show_changes(settings.unwrap().hosts());
+        lab.monitor.follow_collecting();
+        lab.until_approved("box", &known);
+        lab.monitor.wait_until("the missing entry", || log().contains("tool-3"));
+        agent.look(look(4), [entry(4)]);
+        lab.monitor.wait_until("the next entry", || log().contains("tool-4"));
+
+        // The next start asks only for what is new.
+        drop(std::mem::replace(
+          &mut lab.monitor,
+          open_with(&tempfile::tempdir().unwrap(), &Arc::default()),
+        ));
+        lab.monitor = open_with(&lab.folder, &lab.keyring);
+        lab.until_approved("box", &known);
+        agent.look(look(5), [entry(5)]);
+        lab
+          .monitor
+          .wait_until("an entry after a restart", || log().contains("tool-5"));
+        let wanted = agent.script().wanted.clone();
+        assert_eq!(wanted[0], None);
+        assert_eq!(wanted.iter().filter(|after| after.is_none()).count(), 2, "{wanted:?}");
+        assert_eq!(wanted.last(), Some(&Some("a1-4".into())));
+        for number in [1, 2, 3, 4, 5, 1_000_000] {
+          assert_eq!(
+            log().matches(&format!("Installed tool-{number}\n")).count(),
+            1,
+            "{number}"
+          );
+        }
+      }
+
       #[test]
       fn it_asks_about_docs_that_were_there() {
         let lab = Lab::new();
@@ -2159,6 +2215,29 @@ pub mod tests {
         assert_eq!(asked(&mut requests), None);
         keeper.take_changes(&host, (1..=5).map(entry).collect(), None, true);
         assert_eq!(lab.until_came("box", &Came::All, 5).items.len(), 5);
+      }
+
+      #[test]
+      fn it_asks_for_the_whole_log_again_with_no_folder() {
+        let lab = super::Lab::new();
+        let agent = lab.agent();
+        let look = |at| Look::new(at, Inventory::default());
+        agent.look(look(1), [entry(1), entry(1_000_000)]);
+        let known = agent.approve(lab.key.public());
+        lab.add_with("box", &agent, Some(known.clone()));
+        lab.until_approved("box", &known);
+        lab.monitor.ask_agents();
+        let has = |count| {
+          let log = lab.monitor.agent_log("box", None);
+          log.is_some_and(|log| log.came == Came::All && log.entries == count)
+        };
+        lab.monitor.wait_until("the false entry", || has(2));
+        agent.script().entries.pop();
+        agent.look(look(2), [entry(2), entry(3)]);
+        lab.monitor.wait_until("the log of the agent alone", || has(3));
+        agent.look(look(3), [entry(4)]);
+        lab.monitor.wait_until("the next entry", || has(4));
+        assert_eq!(agent.script().wanted, [None, None, Some("a1-3".into())]);
       }
 
       #[test]
@@ -2620,6 +2699,121 @@ pub mod tests {
         lab.monitor.keeper.follow_settings();
         lab.wait_for("pi", "Kernel: 6.2");
         lab.wait("pi", |docs| docs.problem.is_none());
+      }
+
+      #[test]
+      fn it_leaves_a_log_as_it_is_when_the_whole_one_breaks_off() {
+        let lab = super::Lab::new();
+        let docs = tempfile::tempdir().unwrap();
+        let folder = Some(docs.path().to_owned());
+        lab
+          .monitor
+          .update_settings(|settings| settings.with_docs(folder))
+          .unwrap();
+        let log = || std::fs::read_to_string(docs.path().join("box/log.md")).unwrap_or_default();
+        // The test speaks for the agent, which is away.
+        let away = lab.agent();
+        let known = away.approve(lab.key.public());
+        away.leave();
+        lab.add_with("box", &away, Some(known));
+        let host = lab.state("box").host().clone();
+        looks::keep(&lab.monitor.store, &host, look("6.1"), true).unwrap();
+        let keeper = &lab.monitor.keeper;
+        let connect = |newest: &str| {
+          let (ask, requests) = mpsc::unbounded_channel();
+          keeper.follow_agent(&host, Some(newest.into()), ask);
+          requests
+        };
+        let mut first = connect("a1-1000000");
+        assert_eq!(first.blocking_recv(), Some(None));
+        keeper.take_changes(&host, vec![entry(1), entry(2), entry(1_000_000)], None, true);
+        lab
+          .monitor
+          .wait_until("the false entry", || log().contains("tool-1000000"));
+        let before = log();
+        let mut second = connect("a1-4");
+        assert_eq!(second.blocking_recv(), Some(None));
+        keeper.take_changes(&host, vec![entry(1)], None, false);
+        // An agent that goes on about its newest entry, and never ends its answer, gets no more requests.
+        let (ask, mut third) = mpsc::unbounded_channel();
+        keeper.follow_agent(&host, Some("a1-4".into()), ask.clone());
+        assert_eq!(third.blocking_recv(), Some(None));
+        for _ in 0..6 {
+          keeper.follow_agent(&host, Some("a1-4".into()), ask.clone());
+        }
+        // The next connection has a log of another series, which shows that Mako is done with all before.
+        let mut fourth = connect("a2-1");
+        assert_eq!(fourth.blocking_recv(), Some(None));
+        assert!(third.try_recv().is_err());
+        assert_eq!(log(), before);
+        keeper.take_changes(&host, vec![entry(5).with_id("a2-1".into())], None, true);
+        lab.monitor.wait_until("the new series", || log().contains("tool-5"));
+        assert!(
+          log().contains("mako a1-1000000 ") && log().contains("mako a1-2 "),
+          "{}",
+          log()
+        );
+      }
+
+      /// Each folder has numbers of its own, and a connection that ends takes its answer with it.
+      #[test]
+      fn it_mends_a_log_at_once_after_a_lost_connection_or_in_another_folder() {
+        let lab = super::Lab::new();
+        let docs = tempfile::tempdir().unwrap();
+        let pick = |folder: Option<&Path>| {
+          let folder = folder.map(Into::into);
+          lab
+            .monitor
+            .update_settings(|settings| settings.with_docs(folder))
+            .unwrap();
+        };
+        let log = || std::fs::read_to_string(docs.path().join("box/log.md")).unwrap_or_default();
+        // The test speaks for the agent, which is away.
+        let away = lab.agent();
+        let known = away.approve(lab.key.public());
+        away.leave();
+        pick(Some(docs.path()));
+        lab.add_with("box", &away, Some(known));
+        let host = lab.state("box").host().clone();
+        looks::keep(&lab.monitor.store, &host, look("6.1"), true).unwrap();
+        let keeper = &lab.monitor.keeper;
+        let connect = |newest: &str| {
+          let (ask, mut requests) = mpsc::unbounded_channel();
+          keeper.follow_agent(&host, Some(newest.into()), ask);
+          assert_eq!(requests.blocking_recv(), Some(None));
+          requests
+        };
+        let _first = connect("a1-1000000");
+        keeper.take_changes(&host, vec![entry(1), entry(1_000_000)], None, true);
+        lab
+          .monitor
+          .wait_until("the false entry", || log().contains("tool-1000000"));
+        let before = log();
+        let _second = connect("a1-2");
+        keeper.take_changes(&host, vec![entry(1)], None, false);
+        let _third = connect("a1-2");
+        keeper.take_changes(&host, vec![entry(1), entry(2)], None, true);
+        lab.monitor.wait_until("the missing entry", || log().contains("tool-2"));
+
+        pick(None);
+        std::fs::write(docs.path().join("box/log.md"), before).unwrap();
+        lab.monitor.ask_agents();
+        let has = |count| {
+          let log = lab.monitor.agent_log("box", None);
+          log.is_some_and(|log| log.entries == count)
+        };
+        let _fourth = connect("a1-1000000");
+        keeper.take_changes(&host, vec![entry(1), entry(1_000_000)], None, true);
+        lab.monitor.wait_until("the false entry with no folder", || has(2));
+        let mut fifth = connect("a1-3");
+        keeper.take_changes(&host, (1..=3).map(entry).collect(), None, true);
+        lab.monitor.wait_until("the log of the agent alone", || has(3));
+        pick(Some(docs.path()));
+        assert_eq!(fifth.blocking_recv(), Some(None));
+        keeper.take_changes(&host, (1..=3).map(entry).collect(), None, true);
+        lab
+          .monitor
+          .wait_until("the rest in the folder", || log().contains("tool-3"));
       }
 
       #[test]

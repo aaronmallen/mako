@@ -16,7 +16,7 @@ use crate::{
   bounds::Bounds,
   facts::{self, Facts},
   file::{self, Lock},
-  log::{self, Log},
+  log::{self, Id, Log},
   name::{LAB, folder_name, is_same, plain_name},
   notes, page,
   record::Retired,
@@ -329,7 +329,18 @@ impl Folder {
   /// Adds entries to the log of a host. It passes over those that the log has had. Without an entry or a new name for the
   /// log, it does not read the file.
   pub fn write_log(&self, record: &mut Record, entries: &[Entry]) -> Result<(), Problem> {
-    if entries.is_empty() && !record.renamed.contains(log::NAME) {
+    self.add_to_log(record, entries, None)
+  }
+
+  /// Adds what the log of a host lacks of the whole log of its agent, whose newest entry is this. A later entry of that
+  /// series is false. It stays, with what people wrote on it, under a name that counts for nothing. So does one that has
+  /// the number of another entry.
+  pub fn write_whole_log(&self, record: &mut Record, entries: &[Entry], newest: Id) -> Result<(), Problem> {
+    self.add_to_log(record, entries, Some(newest))
+  }
+
+  fn add_to_log(&self, record: &mut Record, entries: &[Entry], newest: Option<Id>) -> Result<(), Problem> {
+    if entries.is_empty() && newest.is_none() && !record.renamed.contains(log::NAME) {
       return Ok(());
     }
     let folder = self.path(record);
@@ -339,7 +350,7 @@ impl Folder {
         return Ok((None, ()));
       }
       let text = old.map_or_else(|| log::empty(&record.name), Into::into);
-      let mut text = Log::parse(&text)?.with(entries);
+      let mut text = log::added(&text, entries, newest)?;
       if record.renamed.contains(log::NAME) {
         text = log::renamed(&text, &record.name);
       }

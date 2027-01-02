@@ -164,6 +164,16 @@ it. If you delete that comment too, or an entry in the file has a higher number,
 among the entries. When another Mako found the same change on an SSH host and has not written it yet, it cannot know
 that you deleted it, and it may still add it.
 
+### An entry with a false number
+
+When the log has a higher number than the newest entry of an agent that approved this Mako, that number is false. Mako
+then asks the agent for its whole log, at most once an hour, and adds what comes after the newest entry that both have.
+The false entry stays, with your comment on it, until you delete it. The name of its series gets `false` at its end,
+such as `a5e0c41d29ab7false-1000000`, and its number no longer counts. The same happens to an entry that has the number
+of another entry of the agent. If the agent does send an entry that has such a name, the entry gets its own name back.
+If you deleted the newest entries of the agent before Mako found the false number, they can come back, since the false
+number took the place of the one that Mako had noted.
+
 ### Your entries and comments
 
 Write them in Mako or by hand:

@@ -36,6 +36,10 @@ const ASK_AGAIN: Duration = if cfg!(test) {
 /// docs, as they wait for the folder, and as the log that has none.
 pub(crate) const LOG_LIMIT: usize = if cfg!(test) { 64 * 1024 } else { 32 * 1024 * 1024 };
 
+/// How long Mako goes without asking an agent for its whole log again. One that lies about its newest entry could make it
+/// ask at each word.
+const WHOLE_AGAIN: Duration = Duration::from_secs(3600);
+
 /// The log of an agent, as far as this Mako knows it.
 struct AgentLog {
   /// Where the agent answers, which tells it from the agent of another computer that takes the name of its host.
@@ -58,10 +62,16 @@ struct AgentLog {
   is_late: bool,
   /// Whether an answer is on its way. The agent drops it for a new request, so there is one at a time.
   is_open: bool,
+  /// Whether the answer on its way is to a request for the whole log since the docs have a number that is too high.
+  is_whole: bool,
   /// The name of the newest entry, which is empty for an empty log.
   newest: String,
   /// How many bytes `entries` takes.
   size: usize,
+  /// The request for the whole log, until what came is in the docs.
+  whole: Option<Whole>,
+  /// When the last answer to such a request ended.
+  whole_at: Option<Instant>,
 }
 
 impl AgentLog {
@@ -78,15 +88,32 @@ impl AgentLog {
       is_full: false,
       is_late: false,
       is_open: false,
+      is_whole: false,
       newest: String::new(),
       size: 0,
+      whole: None,
+      whole_at: None,
     }
   }
 
   /// Asks for the entries that come after those that Mako `has`, unless it did. It returns whether any are missing.
-  fn ask_after(&mut self, has: &BTreeMap<String, u64>) -> bool {
-    let newest = Id::parse(&self.newest).filter(|newest| newest.series.starts_with('a'));
+  ///
+  /// A number that is higher than the newest one is false. Then it asks an agent that approved this Mako for all of them.
+  fn ask_after(&mut self, has: &BTreeMap<String, u64>, is_approved: bool) -> bool {
+    let newest = Id::parse(&self.newest).filter(|newest| newest.series.starts_with('a') && !newest.is_false());
     let last = newest.map_or(0, |newest| has.get(newest.series).copied().unwrap_or_default());
+    if let Some(newest) = newest.filter(|newest| newest.number < last && is_approved)
+      && !self.is_open
+      && self.whole_at.is_none_or(|at| at.elapsed() >= WHOLE_AGAIN)
+      && self.ask.send(None).is_ok()
+    {
+      self.whole = Some(Whole {
+        had: last,
+        newest: newest.to_string(),
+      });
+      (self.is_asked, self.is_full, self.is_open, self.is_whole) = (true, false, true, true);
+      return true;
+    }
     let Some(newest) = newest.filter(|newest| newest.number > last) else {
       self.failure = None;
       return false;
@@ -101,6 +128,21 @@ impl AgentLog {
       self.is_open = self.is_asked;
     }
     true
+  }
+
+  /// Drops the part of the whole log that came, since the rest never will.
+  fn drop_whole(&mut self) {
+    if self.whole.take().is_some() {
+      self.entries.clear();
+      (self.is_full, self.size) = (false, 0);
+    }
+  }
+
+  /// Starts the time in which Mako does not ask for the whole log again, if this was the answer to that.
+  fn end_whole(&mut self) {
+    if std::mem::take(&mut self.is_whole) {
+      self.whole_at = Some(Instant::now());
+    }
   }
 
   /// Takes a part of the answer.
@@ -129,6 +171,7 @@ impl AgentLog {
     }
     fetched.is_done = is_last && !self.is_full;
     if is_last {
+      self.end_whole();
       self.is_asked &= !std::mem::take(&mut self.has_news) || failure.is_some();
       self.again = failure.as_ref().map(|_| Instant::now() + ASK_AGAIN);
       self.failure = failure;
@@ -705,6 +748,27 @@ struct Round {
   settings: Settings,
 }
 
+/// A request for the whole log of an agent, since the docs had a number that is too high.
+#[derive(Clone)]
+struct Whole {
+  /// That number.
+  had: u64,
+  /// The name of the newest entry of the agent.
+  newest: String,
+}
+
+impl Whole {
+  /// The newest entry of the agent, if these are its log and the docs had a later one. Another Mako can have written an
+  /// entry to the docs before this one heard of it.
+  fn corrects(&self, entries: &[Entry], is_cut: bool) -> Option<Id<'_>> {
+    let newest = Id::parse(&self.newest)?;
+    let ids = entries.iter().filter_map(|entry| Id::parse(entry.id()));
+    let last = ids.filter(|id| id.series == newest.series).map(|id| id.number).max();
+    let last = last.unwrap_or_default();
+    (self.had > last.max(newest.number) && (is_cut || last >= newest.number)).then_some(newest)
+  }
+}
+
 struct Writer {
   agents: BTreeMap<String, AgentLog>,
   docs: Arc<Mutex<Docs>>,
@@ -745,7 +809,7 @@ impl Writer {
         self.leave_folder();
       }
       if self.is_wanted {
-        self.keep_logs();
+        self.keep_logs(&settings);
       }
       return;
     };
@@ -756,6 +820,12 @@ impl Writer {
     let is_back = lock(&self.docs).problem.is_some();
     let names: BTreeSet<String> = settings.hosts().iter().map(|host| host.name().clone()).collect();
     let known = self.known.clone().filter(|(known, _)| known == root);
+    if known.is_none() {
+      // Another folder has numbers of its own.
+      for agent in self.agents.values_mut() {
+        (agent.is_whole, agent.whole_at) = (false, None);
+      }
+    }
     let known = known.map(|(_, names)| names);
     let opened = open(&settings).and_then(|folder| {
       if self.swept != *root {
@@ -850,7 +920,7 @@ impl Writer {
   }
 
   /// Keeps what came from the agents, and asks for what is missing.
-  fn keep_logs(&mut self) {
+  fn keep_logs(&mut self, settings: &Settings) {
     let mut kept = lock(&self.kept);
     for (name, agent) in &mut self.agents {
       let mut log = kept
@@ -876,7 +946,18 @@ impl Writer {
       agent.size = 0;
       // What comes after a gap is of no use, now or for a folder that the user chooses later.
       agent.is_full |= log.is_full;
-      let is_missing = log.is_full || agent.ask_after(&log.has);
+      let mut hosts = settings.hosts().iter();
+      let is_approved = hosts.any(|host| host.name() == name && host.approval().is_some());
+      let is_missing = log.is_full || agent.ask_after(&log.has, is_approved);
+      if let Some(whole) = agent.whole.take()
+        && let Some(newest) = Id::parse(&whole.newest)
+      {
+        // Nobody wrote here, so all of that series can come anew.
+        let is_other = |entry: &Entry| Id::parse(entry.id()).is_none_or(|id| id.series != newest.series);
+        Arc::make_mut(&mut log.entries).retain(is_other);
+        log.has.remove(newest.series);
+        log.size = log.entries.iter().map(size).sum();
+      }
       log.came = match &agent.failure {
         _ if log.is_full => Came::Full,
         _ if !is_missing => Came::All,
@@ -904,6 +985,7 @@ impl Writer {
       agent.is_full = false;
       agent.is_late = agent.is_open;
       agent.size = 0;
+      (agent.is_whole, agent.whole, agent.whole_at) = (false, None, None);
     }
   }
 
@@ -1005,7 +1087,16 @@ impl Writer {
           } => {
             let before = self.agents.remove(&host).filter(|agent| agent.address == address);
             let mut agent = before.unwrap_or_else(|| AgentLog::new(address, ask.clone()));
-            if !agent.ask.same_channel(&ask) {
+            let is_same = agent.ask.same_channel(&ask);
+            if agent.is_open && (agent.has_news || !is_same) {
+              agent.drop_whole();
+              if is_same {
+                // Else an agent that never ends its answer could make Mako ask at each word.
+                agent.end_whole();
+              }
+            }
+            if !is_same {
+              agent.is_whole = false;
               (agent.has_news, agent.is_late, agent.is_open) = (false, false, false);
             }
             // The first agents with a log say nothing when they cannot read it, so the second news ends the wait.
@@ -1090,14 +1181,28 @@ impl Writer {
       .agents
       .get_mut(host.name())
       .filter(|agent| host.source() == SourceType::Agent && agent.address == *host.address());
-    if let Some(agent) = &agent {
-      entries.extend(agent.entries.iter().cloned());
-    }
-    folder.write_log(record, &entries)?;
-    let Some(agent) = agent else {
-      return Ok(());
+    // Only the whole log tells which entries are missing.
+    let Some(agent) = agent.filter(|agent| agent.whole.is_none() || !agent.is_open) else {
+      return folder.write_log(record, &entries);
     };
     let mut has = has;
+    if let Some(whole) = agent.whole.clone() {
+      let is_cut = agent.is_full || agent.failure.is_some();
+      if let Some(newest) = whole.corrects(&agent.entries, is_cut) {
+        entries.extend(agent.entries.iter().cloned());
+        folder.write_whole_log(record, &entries, newest)?;
+        log::info!("{}: its log had entries that its agent does not have", host.name());
+      } else {
+        folder.write_log(record, &entries)?;
+      }
+      let is_full = agent.is_full;
+      agent.drop_whole();
+      agent.is_full = is_full;
+      has = folder.logged(record)?;
+    } else {
+      entries.extend(agent.entries.iter().cloned());
+      folder.write_log(record, &entries)?;
+    }
     agent.size = 0;
     for entry in std::mem::take(&mut agent.entries) {
       if let Some(id) = Id::parse(entry.id()) {
@@ -1105,7 +1210,7 @@ impl Writer {
         *last = id.number.max(*last);
       }
     }
-    agent.ask_after(&has);
+    agent.ask_after(&has, host.approval().is_some());
     Ok(())
   }
 }
@@ -1163,6 +1268,38 @@ mod tests {
   mod agent_log {
     use super::*;
 
+    mod ask_after {
+      use pretty_assertions::assert_eq;
+      use tokio::sync::mpsc::unbounded_channel;
+
+      use super::*;
+
+      #[test]
+      fn it_asks_for_the_whole_log_once_while_a_number_is_too_high() {
+        let (ask, mut requests) = unbounded_channel();
+        let mut log = AgentLog::new("127.0.0.1:1".into(), ask);
+        let has = [("a1".to_owned(), 9)].into();
+        log.newest = "a1-3".into();
+        assert!(!log.ask_after(&has, false));
+        assert!(requests.try_recv().is_err());
+        assert!(log.ask_after(&has, true));
+        assert_eq!(requests.try_recv(), Ok(None));
+        // An agent can tell of a low number again and again, whatever it sends.
+        for newest in ["a1-2", "a1-1", "a1-3"] {
+          log.take(Vec::new(), None, true);
+          log.drop_whole();
+          log.newest = newest.into();
+          assert!(!log.ask_after(&has, true));
+        }
+        // A new series is a new log.
+        log.is_asked = false;
+        log.newest = "a2-1".into();
+        assert!(log.ask_after(&has, true));
+        assert_eq!(requests.try_recv(), Ok(None));
+        assert!(requests.try_recv().is_err());
+      }
+    }
+
     mod take {
       use mako_model::Sign;
       use pretty_assertions::assert_eq;
@@ -1182,7 +1319,7 @@ mod tests {
         let (ask, mut requests) = unbounded_channel();
         let mut log = AgentLog::new("127.0.0.1:1".into(), ask);
         log.newest = "a1-8".into();
-        assert!(log.ask_after(&BTreeMap::new()));
+        assert!(log.ask_after(&BTreeMap::new(), false));
         assert_eq!(requests.try_recv(), Ok(None));
         log.take((1..=8).map(entry).collect(), None, true);
         let part = Fetched {
@@ -1196,7 +1333,7 @@ mod tests {
         // The docs have them now.
         log.entries.clear();
         log.size = 0;
-        assert!(log.ask_after(&[("a1".to_owned(), 6)].into()));
+        assert!(log.ask_after(&[("a1".to_owned(), 6)].into(), false));
         assert_eq!(requests.try_recv(), Ok(Some("a1-6".into())));
         log.take((7..=8).map(entry).collect(), None, true);
         let all = Fetched {

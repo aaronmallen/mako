@@ -5,9 +5,10 @@
 
 use std::{
   cmp::Reverse,
-  collections::{BTreeMap, HashMap},
-  fmt::Write,
+  collections::{BTreeMap, HashMap, HashSet},
+  fmt::{Display, Formatter, Write},
   io::BufRead,
+  ops::Bound::{Excluded, Included},
 };
 
 use jiff::{Timestamp, civil::Date, tz::TimeZone};
@@ -15,13 +16,19 @@ use mako_model::{Entry, EntryKind, Line};
 
 use crate::{Problem, file::LARGEST, page};
 
+/// How many seconds one entry can differ by from one connection to the next, where Mako corrects no clock.
+const CLOCK_GAP: i64 = 3;
 pub const COMMENT: &str = "<!-- mako ";
+/// What a false entry has behind its series. No agent has such a series, and an older Mako takes it for one.
+const FALSE: &str = "false";
 /// The longest time between two looks that is still an hour, since a look can start late.
 const HOUR_MS: i64 = 65 * 60 * 1000;
 /// How the heading of a mark about parts ends.
 pub const KNOWN: &str = " known from here";
 pub const NAME: &str = "log.md";
 pub const OFF: &str = "Docs were turned off";
+/// How the mark of a comment starts, which names its entry.
+pub const ON: &str = "<!-- mako on ";
 /// The longest time between two looks that needs no reason.
 const SHORT_MS: i64 = 90 * 60 * 1000;
 pub const STARTED: &str = "The log starts here";
@@ -49,10 +56,38 @@ struct Found<'a> {
 }
 
 impl<'a> Found<'a> {
+  /// Whether the file surely has this entry of the agent here: both times are nearly the same, or both are off by as much
+  /// and a line is the same. People can change its lines, and the clock of Mako or of the host can have been another one
+  /// when it came.
+  fn is_same(&self, entry: &Entry) -> bool {
+    let Some(by) = self.moved(entry) else {
+      return false;
+    };
+    if by.abs() <= CLOCK_GAP {
+      return true;
+    }
+    let heading = self.text.lines().next().unwrap_or_default();
+    if *entry.kind() != EntryKind::Changes {
+      return heading == format!("### {}", self::heading(entry, true));
+    }
+    let lines: HashSet<&str> = self.lines().collect();
+    let mut sent = entry.lines().iter().chain(entry.others());
+    sent.any(|line| lines.contains(change(line).as_str()))
+  }
+
   /// The lines about changes, with their marks. What people wrote below them does not count.
   fn lines(&self) -> impl Iterator<Item = &'a str> + use<'a> {
     let own = page::own_part(self.text);
     own.lines().filter_map(|line| line.trim_end().strip_prefix("- "))
+  }
+
+  /// How many seconds later the agent says that this entry was, or nothing when it says another length. Both times are as
+  /// the file can have them.
+  fn moved(&self, entry: &Entry) -> Option<i64> {
+    let seconds = |at: i64| time(at).as_second();
+    let from = seconds(entry.from()) - seconds(self.from);
+    let to = seconds(entry.to()) - seconds(self.to);
+    (from.abs_diff(to) <= 1).then_some(to)
   }
 }
 
@@ -81,6 +116,26 @@ impl<'a> Id<'a> {
       number,
       series,
     })
+  }
+
+  /// The name that an entry had before Mako found it to be false, and its own name for any other.
+  pub fn first(&self) -> Self {
+    let series = self.series.split_once(FALSE).map_or(self.series, |(series, _)| series);
+    Self {
+      series,
+      ..*self
+    }
+  }
+
+  /// Whether Mako gave this name to an entry that the agent of its series does not have.
+  pub fn is_false(&self) -> bool {
+    self.series.contains(FALSE)
+  }
+}
+
+impl Display for Id<'_> {
+  fn fmt(&self, formatter: &mut Formatter) -> std::fmt::Result {
+    write!(formatter, "{}-{}", self.series, self.number)
   }
 }
 
@@ -117,7 +172,8 @@ impl Known {
       marks: Vec::new(),
       oldest: i64::MAX,
     };
-    for entry in log.days.iter().flat_map(|day| &day.entries) {
+    // What a false entry says hides nothing.
+    for entry in log.entries().filter(|entry| !entry.id.is_false()) {
       known.oldest = known.oldest.min(entry.to);
       let heading = entry.text.lines().next().unwrap_or_default();
       if heading.ends_with(KNOWN) {
@@ -215,12 +271,14 @@ impl<'a> Log<'a> {
     Ok(log)
   }
 
-  /// The number of the newest entry of each series that this log has had, also when somebody deleted it.
+  /// The number of the newest entry of each series that this log has had, also when somebody deleted it. The number of a
+  /// false entry does not count.
   pub fn has(&self) -> BTreeMap<String, u64> {
     let mut has = BTreeMap::new();
-    let entries = self.days.iter().flat_map(|day| &day.entries);
-    let entries = entries.map(|entry| (entry.id.series, entry.id.number));
-    for (series, number) in entries.chain(self.start.lines().filter_map(mark)) {
+    let entries = self.entries().map(|entry| (entry.id.series, entry.id.number));
+    let all = entries.chain(self.start.lines().filter_map(mark));
+    // An older Mako writes a mark for the false ones too.
+    for (series, number) in all.filter(|(series, _)| !series.contains(FALSE)) {
       let last = has.entry(series.to_owned()).or_default();
       *last = number.max(*last);
     }
@@ -230,65 +288,99 @@ impl<'a> Log<'a> {
   /// Puts entries in their places. It leaves out those that were in the log before, and each change that another Mako
   /// found at the same time. It returns the whole file.
   pub fn with(&self, entries: &[Entry]) -> String {
-    let mut has = self.has();
-    let mut known = Known::of(self);
-    let mut new: BTreeMap<Reverse<Date>, Vec<(Key, String)>> = BTreeMap::new();
-    for entry in entries {
-      let Some(id) = Id::parse(entry.id()) else {
-        continue;
-      };
-      let last = has.entry(id.series.to_owned()).or_default();
-      if id.number <= *last {
-        continue;
-      }
-      *last = id.number;
-      let Some(entry) = known.without(entry, id.series) else {
-        continue;
-      };
-      let key = Key {
-        number: id.number,
-        series: id.series.to_owned(),
-        to: entry.to() / 1000,
-      };
-      new
-        .entry(Reverse(day(entry.to())))
-        .or_default()
-        .push((key, text(&entry, id)));
-    }
-    if has == self.has() {
-      return self.text();
-    }
-    let mut out = Out::new(self.is_windows);
-    out.keep(&self.start_with(&has));
-    let mut days = new.into_iter().peekable();
-    for (at, day) in self.days.iter().enumerate() {
-      while let Some((date, entries)) = days.next_if(|(date, _)| date.0 > day.date && !self.has_day(at, date.0)) {
-        out.day(date.0, entries);
-      }
-      out.keep(day.text);
-      let is_first = || self.days[..at].iter().all(|before| before.date != day.date);
-      let mut entries = days
-        .next_if(|(date, _)| date.0 == day.date && is_first())
-        .map(|(_, entries)| sorted(entries));
-      for entry in &day.entries {
-        if let Some(entries) = &mut entries {
-          while entries
-            .last()
-            .is_some_and(|(key, _)| key.is_newer_than(&entry.id, entry.to))
-          {
-            out.add(&entries.pop().unwrap_or_default().1);
-          }
+    self.with_free(entries, HashSet::new())
+  }
+
+  /// Gives each entry another name that the agent of its series does not have, so that its number counts no more. All
+  /// that it says and that people wrote stays. `newest` is the newest entry of an agent that sent its whole log. An entry
+  /// that the agent does send gets its own name back.
+  ///
+  /// It returns the whole file, the names that a false entry had until now and that belong to an entry of the agent, and
+  /// whether an entry got its own name back.
+  fn corrected(&self, sent: &[Entry], newest: Option<Id>) -> (String, HashSet<String>, bool) {
+    let sent: HashMap<Id, &Entry> = sent
+      .iter()
+      .filter_map(|entry| Some((Id::parse(entry.id())?, entry)))
+      .collect();
+    let is_of = |id: &Id| newest.is_some_and(|newest| id.series == newest.series);
+    let numbers = sent.keys().chain(&newest).filter(|id| is_of(id)).map(|id| id.number);
+    let limit = numbers.max().unwrap_or_default();
+    let same = self.same(&sent);
+    let is_false =
+      |at: usize, found: &Found| is_of(&found.id) && (found.id.number > limit || same.get(at) == Some(&Some(false)));
+    let mut there: HashSet<Id> = self
+      .entries()
+      .enumerate()
+      .filter(|(at, entry)| !is_false(*at, entry))
+      .map(|(_, entry)| entry.id)
+      .collect();
+    let mut taken: HashSet<String> = there.iter().map(Id::to_string).collect();
+    let (mut names, mut marks, mut free) = (HashMap::new(), HashMap::new(), HashSet::new());
+    let mut is_back = false;
+    for (at, entry) in self.entries().enumerate() {
+      let first = entry.id.first();
+      let name = if is_false(at, entry) {
+        let mut names = (1..).map(|count| {
+          let count = if count == 1 { String::new() } else { count.to_string() };
+          format!("{}{FALSE}{count}-{}", entry.id.series, entry.id.number)
+        });
+        let name = names.find(|name| !taken.contains(name)).unwrap_or_default();
+        // The series can be as long as one may be.
+        if Id::parse(&name).is_none() {
+          there.insert(entry.id);
+          continue;
         }
-        out.keep(entry.text);
+        free.insert(entry.id);
+        name
+      } else if entry.id.is_false() && same.get(at) == Some(&Some(true)) && there.insert(first) {
+        is_back = true;
+        first.to_string()
+      } else {
+        continue;
+      };
+      taken.insert(name.clone());
+      marks
+        .entry((entry.id, entry.from, entry.to))
+        .or_insert_with(|| name.clone());
+      names.insert(at, name);
+    }
+    let marked_last = self.start.lines().filter_map(mark).filter_map(|(series, number)| {
+      let id = Id {
+        number,
+        series,
+      };
+      (is_of(&id) && number <= limit && !free.contains(&id)).then_some(number)
+    });
+    // All up to here is in the file, or somebody deleted it.
+    let last = there.iter().filter(|id| is_of(id)).map(|id| id.number);
+    let last = last.chain(marked_last).max().unwrap_or_default();
+    let mut text = String::new();
+    for line in self.start.split_inclusive('\n') {
+      match mark(line).filter(|(series, number)| newest.is_some_and(|id| id.series == *series) && *number > last) {
+        Some((series, _)) => text.push_str(&marked(series, last)),
+        None => text.push_str(line.trim_end()),
       }
-      for (_, text) in entries.into_iter().flatten().rev() {
-        out.add(&text);
+      text.push_str(&line[line.trim_end().len()..]);
+    }
+    let mut entries = self.entries().enumerate();
+    for day in &self.days {
+      rename_marks(&mut text, day.text, &marks);
+      for (at, entry) in entries.by_ref().take(day.entries.len()) {
+        match names.get(&at).and_then(|name| renamed_entry(entry.text, name)) {
+          Some(entry) => rename_marks(&mut text, &entry, &marks),
+          None => rename_marks(&mut text, entry.text, &marks),
+        }
       }
     }
-    for (date, entries) in days {
-      out.day(date.0, entries);
-    }
-    out.finish()
+    let free = free
+      .into_iter()
+      .filter(|id| !there.contains(id))
+      .map(|id| id.to_string());
+    (text, free.collect(), is_back)
+  }
+
+  fn entries(&self) -> impl Iterator<Item = &Found<'a>> {
+    self.days.iter().flat_map(|day| &day.entries)
   }
 
   /// Whether a later part of the file has this day, for a file that is not in order.
@@ -317,6 +409,58 @@ impl<'a> Log<'a> {
       }
       Head::Start => self.start = text,
     }
+  }
+
+  /// Whether each entry, by the first of its names, is the one that the agent sent. There is no answer when it sent none,
+  /// or when nothing tells.
+  ///
+  /// A person can have changed all lines of an entry that came by another clock. Then it has the length of the one that
+  /// the agent sent, and is off by as much as the next sure one before or after it. One that is out of order is false.
+  fn same(&self, sent: &HashMap<Id, &Entry>) -> Vec<Option<bool>> {
+    let key = |entry: &Found<'a>| {
+      let id = entry.id.first();
+      (id.series, id.number)
+    };
+    let of = |entry: &Found| sent.get(&entry.id.first()).copied();
+    let mut sure = BTreeMap::new();
+    for found in self.entries() {
+      if let Some(entry) = of(found).filter(|entry| found.is_same(entry)) {
+        sure.insert(key(found), (found.moved(entry), found.to));
+      }
+    }
+    let same = self.entries().map(|found| {
+      let entry = of(found)?;
+      if found.is_same(entry) {
+        return Some(true);
+      }
+      let Some(by) = found.moved(entry) else {
+        return Some(false);
+      };
+      let (series, number) = key(found);
+      let before = sure.range((series, 0)..(series, number)).next_back();
+      let after = sure
+        .range((Excluded((series, number)), Included((series, u64::MAX))))
+        .next();
+      let mut moved = before.iter().chain(&after).filter_map(|(_, (moved, _))| *moved);
+      if moved.any(|other| other.abs_diff(by) <= CLOCK_GAP.unsigned_abs()) {
+        return Some(true);
+      }
+      let (before, after) = (before.map(|(_, (_, to))| *to), after.map(|(_, (_, to))| *to));
+      // Only a sure later one, or none at all, leaves room for a clock that was wrong for this entry alone.
+      let is_last = before.is_some() && after.is_none();
+      let sent_at = |number: Option<u64>| {
+        let entry = sent.get(&Id {
+          number: number?,
+          series,
+        })?;
+        Some(time(entry.to()).as_millisecond())
+      };
+      let before = before.or_else(|| sent_at(number.checked_sub(1)));
+      let after = after.or_else(|| sent_at(number.checked_add(1)));
+      let is_in_order = before.is_none_or(|to| to <= found.to) && after.is_none_or(|to| found.to <= to);
+      (is_last || !is_in_order).then_some(false)
+    });
+    same.collect()
   }
 
   /// The start of the file with these marks.
@@ -357,6 +501,69 @@ impl<'a> Log<'a> {
       std::iter::once(day.text).chain(entries)
     });
     std::iter::once(self.start).chain(days).collect()
+  }
+
+  /// Does what `with` does, and adds the entries in `free` whatever their number, since a false entry had their names.
+  fn with_free(&self, entries: &[Entry], mut free: HashSet<String>) -> String {
+    let mut has = self.has();
+    let mut known = Known::of(self);
+    let mut new: BTreeMap<Reverse<Date>, Vec<(Key, String)>> = BTreeMap::new();
+    for entry in entries {
+      let Some(id) = Id::parse(entry.id()).filter(|id| !id.is_false()) else {
+        continue;
+      };
+      let last = has.entry(id.series.to_owned()).or_default();
+      if !free.remove(entry.id()) && id.number <= *last {
+        continue;
+      }
+      *last = id.number.max(*last);
+      let Some(entry) = known.without(entry, id.series) else {
+        continue;
+      };
+      let key = Key {
+        number: id.number,
+        series: id.series.to_owned(),
+        to: entry.to() / 1000,
+      };
+      new
+        .entry(Reverse(day(entry.to())))
+        .or_default()
+        .push((key, text(&entry, id)));
+    }
+    if new.is_empty() && has == self.has() {
+      return self.text();
+    }
+    let mut out = Out::new(self.is_windows);
+    out.keep(&self.start_with(&has));
+    let mut days = new.into_iter().peekable();
+    for (at, day) in self.days.iter().enumerate() {
+      while let Some((date, entries)) = days.next_if(|(date, _)| date.0 > day.date && !self.has_day(at, date.0)) {
+        out.day(date.0, entries);
+      }
+      out.keep(day.text);
+      let is_first = || self.days[..at].iter().all(|before| before.date != day.date);
+      let mut entries = days
+        .next_if(|(date, _)| date.0 == day.date && is_first())
+        .map(|(_, entries)| sorted(entries));
+      for entry in &day.entries {
+        if let Some(entries) = &mut entries {
+          while entries
+            .last()
+            .is_some_and(|(key, _)| key.is_newer_than(&entry.id, entry.to))
+          {
+            out.add(&entries.pop().unwrap_or_default().1);
+          }
+        }
+        out.keep(entry.text);
+      }
+      for (_, text) in entries.into_iter().flatten().rev() {
+        out.add(&text);
+      }
+    }
+    for (date, entries) in days {
+      out.day(date.0, entries);
+    }
+    out.finish()
   }
 }
 
@@ -417,6 +624,22 @@ impl Out {
       self.is_new = false;
     }
   }
+}
+
+/// Puts entries in their places in the text of a log, and returns all of it. `newest` is the newest entry of an agent
+/// when `entries` has the whole log of that one, and the number of no later entry in this log counts.
+pub fn added(text: &str, entries: &[Entry], newest: Option<Id>) -> Result<String, Problem> {
+  let log = Log::parse(text)?;
+  if newest.is_none() && !log.entries().any(|entry| entry.id.is_false()) {
+    return Ok(log.with(entries));
+  }
+  let (mut text, free, is_back) = log.corrected(entries, newest);
+  if is_back {
+    // The marks can be lower, and then an entry that a person deletes next would come back.
+    let log = Log::parse(&text)?;
+    text = log.start_with(&log.has()) + &text[log.start.len()..];
+  }
+  Ok(Log::parse(&text)?.with_free(entries, free))
 }
 
 /// Refuses what is no log, and the log of a newer Mako. This reads no further than the comment that tells, which stands
@@ -547,6 +770,35 @@ fn mark(line: &str) -> Option<(&str, u64)> {
 
 fn marked(series: &str, number: u64) -> String {
   format!("<!-- mako has {series} {number} -->")
+}
+
+/// Adds a piece of the file, with the new names of entries in the marks of their comments. The times in a mark tell the
+/// entry from another one that has its old name now.
+fn rename_marks(out: &mut String, piece: &str, names: &HashMap<(Id, i64, i64), String>) {
+  for line in piece.split_inclusive('\n') {
+    let name = line.find(ON).filter(|_| line.starts_with('>')).and_then(|at| {
+      let (id, from, to) = marked_entry(line[at..].trim_end(), ON)?;
+      let name = names.get(&(Id::parse(id)?, from, to))?;
+      Some((at, line[at..].replacen(id, name, 1)))
+    });
+    match name {
+      Some((at, mark)) => {
+        out.push_str(&line[..at]);
+        out.push_str(&mark);
+      }
+      None => out.push_str(line),
+    }
+  }
+}
+
+/// The text of an entry with another name in its comment, if that is a name.
+fn renamed_entry(text: &str, name: &str) -> Option<String> {
+  Id::parse(name)?;
+  let below = text.find('\n')?;
+  let at = below + text[below..].find(COMMENT)? + COMMENT.len();
+  let at = at + (text[at..].len() - text[at..].trim_start().len());
+  let end = at + text[at..].find(char::is_whitespace)?;
+  Some(format!("{}{name}{}", &text[..at], &text[end..]))
 }
 
 /// Sorts entries with the oldest first, so that the newest is the next to pop.
@@ -694,6 +946,235 @@ pub mod tests {
 
   fn with(text: &str, entries: &[Entry]) -> String {
     Log::parse(text).unwrap().with(entries)
+  }
+
+  mod added {
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+
+    const LIE: &str = "a1-1000000";
+
+    fn add(text: &str, entries: &[Entry]) -> String {
+      added(text, entries, None).unwrap()
+    }
+
+    /// Adds what the whole log of an agent has, whose newest entry is its last one.
+    fn add_whole(text: &str, entries: &[Entry]) -> String {
+      let newest = entries.last().and_then(|entry| Id::parse(entry.id()));
+      added(text, entries, newest).unwrap()
+    }
+
+    /// Writes a comment on the entry that says this.
+    fn comment(text: &str, line: &str, words: &str) -> String {
+      let change = Change {
+        before: None,
+        place: Place::Comment(said(text, line)),
+        text: Some(words.into()),
+      };
+      page::change(text, &change).unwrap().0
+    }
+
+    fn lie(id: &str) -> Entry {
+      hour(id, 20, 12, "+ Installed a lie")
+    }
+
+    fn real(numbers: impl IntoIterator<Item = u32>) -> Vec<Entry> {
+      let entry = |number| {
+        hour(
+          &format!("a1-{number}"),
+          10,
+          number,
+          &format!("+ Installed tool-{number}"),
+        )
+      };
+      numbers.into_iter().map(entry).collect()
+    }
+
+    fn said(text: &str, line: &str) -> Entry {
+      let items = Page::parse(text).unwrap().items.into_iter();
+      let mut entries = items.filter_map(|item| match item.kind {
+        ItemKind::Found {
+          entry, ..
+        } => Some(entry),
+        _ => None,
+      });
+      let is_it = |entry: &Entry| entry.lines().iter().any(|said| said.text().ends_with(line));
+      entries.find(is_it).unwrap_or_else(|| panic!("no {line} in {text}"))
+    }
+
+    /// The names of all entries with their comments, the newest first.
+    fn short(text: &str) -> Vec<String> {
+      let items = Page::parse(text).unwrap().items.into_iter();
+      let short = items.map(|item| match item.kind {
+        ItemKind::Found {
+          comment: Some(comment),
+          entry,
+        } => format!("{} > {comment}", entry.id()),
+        ItemKind::Found {
+          entry, ..
+        } => entry.id().clone(),
+        other => format!("{other:?}"),
+      });
+      short.collect()
+    }
+
+    /// The text after a person deleted the entry with this name.
+    fn without(text: &str, name: &str) -> String {
+      let log = Log::parse(text).unwrap();
+      let entry = log.entries().find(|entry| entry.id.to_string() == name).unwrap();
+      text.replace(entry.text, "")
+    }
+
+    #[test]
+    fn it_adds_what_a_false_number_kept_out() {
+      for ending in ["\n", "\r\n"] {
+        let text = log(&[real(1..=2), vec![lie(LIE)]].concat()).replace('\n', ending);
+        let text = comment(&text, "a lie", "What is this?");
+        let text = comment(&text, "tool-2", "For the backups");
+        assert_eq!(add(&text, &real(3..=5)), text);
+        let text = add_whole(&text, &real(1..=5));
+        let expected = [
+          "a1false-1000000 > What is this?",
+          "a1-5",
+          "a1-4",
+          "a1-3",
+          "a1-2 > For the backups",
+          "a1-1",
+        ];
+        assert_eq!(short(&text), expected);
+        assert_eq!(text.matches('\n').count(), text.matches(ending).count());
+        assert_eq!(Log::parse(&text).unwrap().has(), [("a1".to_owned(), 5)].into());
+        // The same answer again changes nothing, and the numbers go on.
+        assert_eq!(add_whole(&text, &real(1..=5)), text);
+        assert_eq!(short(&add(&text, &real(6..=7)))[1..3], ["a1-7", "a1-6"]);
+      }
+    }
+
+    #[test]
+    fn it_brings_back_nothing_that_a_person_deleted() {
+      let text = log(&[real(1..=4), vec![lie(LIE)]].concat());
+      let text = without(&text, "a1-2");
+      let fixed = add_whole(&text, &real(1..=6));
+      assert_eq!(
+        short(&fixed),
+        ["a1false-1000000", "a1-6", "a1-5", "a1-4", "a1-3", "a1-1"]
+      );
+      // The false one can go too, before and after. Only its mark tells of it then.
+      assert_eq!(
+        short(&add_whole(&without(&text, LIE), &real(1..=6))),
+        ["a1-6", "a1-5", "a1-4", "a1-3", "a1-1"]
+      );
+      let fixed = without(&fixed, "a1false-1000000");
+      assert_eq!(add_whole(&fixed, &real(1..=6)), fixed);
+      let last = without(&fixed, "a1-6");
+      assert_eq!(add_whole(&last, &real(1..=6)), last);
+    }
+
+    #[test]
+    fn it_gives_an_entry_its_name_back_once_its_agent_sends_it() {
+      let text = comment(&log(&real(1..=5)), "tool-4", "Mine");
+      // The agent, or a Mako that did not hear of more, says that the third is the newest.
+      let short_one = add_whole(&text, &real(1..=3));
+      assert_eq!(
+        short(&short_one),
+        ["a1false-5", "a1false-4 > Mine", "a1-3", "a1-2", "a1-1"]
+      );
+      let back = add(&short_one, &real(4..=6));
+      assert_eq!(short(&back), ["a1-6", "a1-5", "a1-4 > Mine", "a1-3", "a1-2", "a1-1"]);
+      assert_eq!(add(&back, &real(4..=6)), back);
+      // With nothing new beside them, they do not come back once a person deleted them.
+      let mut gone = add(&short_one, &real(4..=5));
+      for number in [4, 5] {
+        gone = without(&gone, &format!("a1-{number}"));
+      }
+      assert_eq!(add(&gone, &real(4..=5)), gone);
+    }
+
+    #[test]
+    fn it_goes_on_with_times_that_no_date_has() {
+      for (from, to) in [(0, i64::MAX), (i64::MIN, i64::MAX), (i64::MAX, i64::MAX)] {
+        let odd = Entry::new(EntryKind::Changes, from, to).with_id("a1-2".into());
+        let odd = odd.with_lines(vec![to_line("+ Installed odd")]);
+        let sent = [real(1..=1), vec![odd], real(3..=3)].concat();
+        let text = add_whole(&log(&[sent.clone(), vec![lie(LIE)]].concat()), &sent);
+        assert_eq!(short(&text), ["a1false-1000000", "a1-3", "a1-1", "a1-2"]);
+        assert_eq!(add_whole(&text, &sent), text);
+      }
+    }
+
+    #[test]
+    fn it_goes_on_after_an_older_mako_wrote() {
+      let text = add_whole(&log(&[real(1..=2), vec![lie(LIE)]].concat()), &real(1..=3));
+      // That one takes the false entries for a series of their own, and notes how far it is.
+      let mark = "<!-- mako has a1 3 -->\n";
+      let text = text.replace(mark, &format!("{mark}<!-- mako has a1false 1000000 -->\n"));
+      assert_eq!(Log::parse(&text).unwrap().has(), [("a1".to_owned(), 3)].into());
+      let after = add(&text, &real(4..=4));
+      assert_eq!(short(&after), ["a1false-1000000", "a1-4", "a1-3", "a1-2", "a1-1"]);
+      assert!(after.contains("<!-- mako has a1false 1000000 -->\n"));
+    }
+
+    #[test]
+    fn it_keeps_a_comment_on_an_entry_that_got_another_name_meanwhile() {
+      let text = log(&[real(1..=1), vec![lie("a1-2")]].concat());
+      let (on_lie, on_real) = (said(&text, "a lie"), real(2..=2).remove(0));
+      let mut text = add_whole(&text, &real(1..=3));
+      for (entry, words) in [(on_lie, "On the lie"), (on_real, "On the tool")] {
+        let change = Change {
+          before: None,
+          place: Place::Comment(entry),
+          text: Some(words.into()),
+        };
+        text = page::change(&text, &change).unwrap().0;
+      }
+      let expected = ["a1false-2 > On the lie", "a1-3", "a1-2 > On the tool", "a1-1"];
+      assert_eq!(short(&text), expected);
+    }
+
+    #[test]
+    fn it_keeps_a_false_entry_beside_the_one_whose_number_it_has() {
+      let text = log(&[real(1..=1), vec![lie("a1-3")]].concat());
+      let text = comment(&text, "a lie", "Mine");
+      let text = add_whole(&text, &real(1..=5));
+      let expected = ["a1false-3 > Mine", "a1-5", "a1-4", "a1-3", "a1-2", "a1-1"];
+      assert_eq!(short(&text), expected);
+      // Another one can come with the same number.
+      let other = hour("a1-9", 21, 12, "+ Installed another lie");
+      let text = add(&text, &[other]).replace("mako a1-9 ", "mako a1-3 ");
+      let text = add_whole(&text, &real(1..=5));
+      assert_eq!(short(&text)[..3], ["a1false2-3", "a1false-3 > Mine", "a1-5"]);
+      assert_eq!(text.matches("tool-3\n").count(), 1);
+    }
+
+    #[test]
+    fn it_knows_an_entry_that_a_person_changed_or_that_came_by_another_clock() {
+      let text = log(&[real(1..=3), vec![lie(LIE)]].concat());
+      let text = text.replace("`+` Installed tool-2\n", "`+` My own words\n");
+      let later = |by: i64| {
+        let moved = |entry: Entry| {
+          let (from, to) = (entry.from() + by, entry.to() + by);
+          entry.with_from(from).with_to(to)
+        };
+        real(1..=3).into_iter().map(moved).collect::<Vec<_>>()
+      };
+      let expected = ["a1false-1000000", "a1-3", "a1-2", "a1-1"];
+      assert_eq!(short(&add_whole(&text, &later(1500))), expected);
+      for by in [4000, 7_200_000, -7_200_000] {
+        let fixed = add_whole(&text, &later(by));
+        assert_eq!(short(&fixed), expected, "{by}");
+        assert_eq!(short(&add_whole(&fixed, &later(2 * by))), expected, "{by}");
+      }
+      // Nothing tells whether this is the one of the agent, so it stays as it is.
+      let text = log(&[real(2..=2), vec![lie(LIE)]].concat()).replace("Installed tool-2", "My own words");
+      let fixed = add_whole(&text, &later(4000));
+      assert_eq!(short(&fixed), ["a1false-1000000", "a1-3", "a1-2"]);
+      assert_eq!(add_whole(&fixed, &later(4000)), fixed);
+      // It is false when it stands after the next one of the agent.
+      let text = log(&[lie("a1-2"), lie(LIE)]);
+      let expected = ["a1false-1000000", "a1false-2", "a1-3", "a1-2", "a1-1"];
+      assert_eq!(short(&add_whole(&text, &real(1..=3))), expected);
+    }
   }
 
   mod check {

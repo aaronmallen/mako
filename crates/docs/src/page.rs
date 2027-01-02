@@ -288,6 +288,13 @@ pub struct Theirs {
 pub fn change(text: &str, change: &Change) -> Result<(String, Noted), Problem> {
   log::check(text.as_bytes())?;
   let blocks = blocks(text);
+  let change = &Change {
+    place: match &change.place {
+      Place::Comment(entry) => Place::Comment(named_now(&blocks, entry)),
+      place => place.clone(),
+    },
+    ..change.clone()
+  };
   let words = change.text.as_deref().map(clean);
   let (spot, id) = match &change.place {
     Place::Comment(entry) => (comment_on(&blocks, entry.id()), entry.id().clone()),
@@ -478,7 +485,8 @@ fn clean(text: &str) -> String {
 fn comment(entry: &Entry, words: &str) -> String {
   let words = format!("{COMMENT} {}", guarded(words));
   let mark = format!(
-    "<!-- mako on {} {} {} -->",
+    "{}{} {} {} -->",
+    log::ON,
     entry.id(),
     log::stamp(entry.from()),
     log::stamp(entry.to())
@@ -613,6 +621,27 @@ fn join_comments(blocks: &mut Vec<Block>) {
   blocks.retain(|block| !matches!(&block.kind, BlockKind::Typed(text) if text.is_empty()));
 }
 
+/// The entry with the name that it has now. Mako can find it to be false while a person writes on it, and then another one
+/// can have its name.
+fn named_now(blocks: &[Block], entry: &Entry) -> Entry {
+  let first = log::Id::parse(entry.id()).map(|id| id.first());
+  let is_it = |found: &&Entry| {
+    let is_named = first.is_some() && log::Id::parse(found.id()).map(|id| id.first()) == first;
+    is_named && (found.from(), found.to()) == (entry.from(), entry.to())
+  };
+  let found = blocks.iter().filter_map(|block| match &block.kind {
+    BlockKind::Found {
+      entry, ..
+    } => Some(entry),
+    _ => None,
+  });
+  let mut found = found.filter(is_it);
+  let name = found
+    .next()
+    .filter(|first| first.id() != entry.id() && found.all(|other| other.id() != entry.id()));
+  name.map_or_else(|| entry.clone(), |name| entry.clone().with_id(name.id().clone()))
+}
+
 /// The name of a new entry of a person, which the file does not have.
 fn new_id(text: &str) -> Result<String, Problem> {
   loop {
@@ -637,7 +666,7 @@ fn take_comment(lines: &mut Lines) -> Option<(Option<Entry>, String, Range<usize
   for line in lines.text[range.clone()].lines() {
     let line = &line[1..];
     let line = line.strip_prefix(' ').unwrap_or(line);
-    match log::marked_entry(line.trim(), "<!-- mako on ") {
+    match log::marked_entry(line.trim(), log::ON) {
       Some((id, from, to)) => on = Some(Entry::new(EntryKind::Changes, from, to).with_id(id.into())),
       None => words.push(line),
     }

@@ -143,7 +143,7 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
   agent that still shows everything to anyone on its network.
 - When another computer answers at the address of a host that approved your Mako, it can no longer change or delete the
   docs and the change log of that host. Mako takes them only from the agent that you approved, until you approve the new
-  one.
+  one. An entry with a false number that came before no longer keeps later entries out of the change log.
 - A false or broken clock on a host can no longer keep gaps in its history open. Mako takes no reading from the future,
   and connects again when somebody sets the clock of a host. Gaps that stayed open fill again, as far back as the host
   keeps its history.
