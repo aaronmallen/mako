@@ -34,6 +34,10 @@ curl -fsSL https://mako.aaronmallen.dev/install | sh
 End it with `| sh -s -- --uninstall` to remove the agent. On Windows, download the agent from the [releases] and start
 it yourself.
 
+Mako now shows the basics of the host, such as CPU, memory and disks. To see its processes, software and containers too,
+[approve your Mako](#approve-a-mako) on the host. Anyone else on your network can read the basics, so read
+[what an agent shares](#what-an-agent-shares) first.
+
 There is no token, and any number of computers can watch one host. An app at 26.12.1 has to update first.
 
 ## How often Mako reads a host
@@ -48,8 +52,8 @@ thing. `MAKO_REDRAW` takes the same values and overrides the file.
 | Source | Fastest reading | At the default redraw interval of `1s` |
 | --- | --- | --- |
 | This machine | 100 ms | Every second |
-| Agent with fast readings | 100 ms | Every second |
-| Older agent | 1 second | Every second |
+| Agent that approved this Mako, or one at 26.12.4 | 100 ms | Every second |
+| Agent that did not, or one at 26.12.3 or older | 1 second | Every second |
 | SSH to Linux | 100 ms | Every second while the host shows |
 | SSH to a Mac | 100 ms if the Mac can supply CPU counters | Mako reads CPU usage with `top`, then rests 2 seconds between readings |
 | TrueNAS API | 2 seconds | Every 2 seconds |
@@ -109,31 +113,36 @@ the folder and the colors.
 
 ## What an agent shares
 
-**Anyone who can reach port 7332 can read this about the host**, with no password:
+An agent shows the basics to anyone who can reach port 7332, with no password. It shows the rest only to a Mako that you
+[approved](#approve-a-mako) on its host.
 
-- its stats, with the names of its processes and the users who run them
-- its hardware, system and addresses
-- its installed software, with the version of each program
-- its containers and open ports
-- every change to these since the agent first looked
+| Any Mako | Only an approved Mako |
+| --- | --- |
+| CPU, GPU, memory, disk, network and load, now and for the last seven days | Processes, and the users who run them |
+| Temperatures, the space of each disk and how long the host has been up | Hardware, system, addresses, software, containers and open ports |
+| The names of disks, network interfaces and GPUs | The log of what changed on the host |
+| The version of the agent, and whether an update runs or failed | The order to update, and why an update failed |
+| One reading a second at most | Readings as often as every 100 ms |
 
-A list of versions tells an attacker which holes to try. Anyone who can reach the port can also make the agent read
-the host ten times a second, or install the newest signed release and restart. Neither needs approval.
+Any Mako can also ask for approval. Asking alone opens nothing.
 
-The setup of [alerts](#alerts) is not on the agent, so it is not among those.
+An agent from 26.12.2 to 26.12.4 keeps nothing back. Anyone who can reach it sees all that it has, and can tell it to
+update unless you turned that off. So update each agent, as [After the update](#after-the-update) says.
 
-Keep the port on a network you trust, and never open it to the internet. To limit it, use your firewall, or listen on
-one address: put `MAKO_AGENT_LISTEN=192.0.2.10:7332` before `sh` in the command above.
+**Keep the port on a network you trust**, and never open it to the internet, since anyone there reads the basics. To
+limit it, use your firewall, or listen on one address: put `MAKO_AGENT_LISTEN=192.0.2.10:7332` before `sh` in the
+install command.
 
-To share the stats and nothing else, put `MAKO_AGENT_NO_INVENTORY=true` before `sh`. This works for a new host and for
-one that has the agent already:
+To keep the hardware, system, addresses, software, containers, open ports and the log from approved Makos too, put
+`MAKO_AGENT_NO_INVENTORY=true` before `sh`. They still see the processes. This works for a new host and for one that
+has the agent already:
 
 ```sh
 curl -fsSL https://mako.aaronmallen.dev/install | MAKO_AGENT_NO_INVENTORY=true sh
 ```
 
-Later runs of the install command keep that setting. To share it all again, run it with `MAKO_AGENT_NO_INVENTORY=false`.
-If you start the agent yourself, add `--no-inventory`.
+Later runs of the install command keep that setting. To share it again with approved Makos, run it with
+`MAKO_AGENT_NO_INVENTORY=false`. If you start the agent yourself, add `--no-inventory`.
 
 ## Alerts
 
@@ -247,13 +256,14 @@ reach the watcher.
 
 ## Approve a Mako
 
-An agent can learn which Mako is yours. You approve that Mako once, on the host itself, and the agent then knows it by
-its key.
+An agent shows the details of its host only to a Mako that you approved. You do that once, on the host itself, and the
+agent then knows that Mako by its key.
 
-- **It protects** what later features send to an agent: orders that change the host, and keys that it has to keep.
-- **It does not protect** the stats, the rest of what an agent shares, or the order to update. Anyone who can reach port
-  7332 still has those.
-- **It turns nothing on.** Nothing in Mako needs it yet, and alerts do not either.
+- **It opens** the processes, hardware, software, containers, open ports and change log of the host, readings faster
+  than once a second, and the update of the agent from Mako.
+- **It does not hide** the basics. Anyone who can reach port 7332 reads those, as
+  [What an agent shares](#what-an-agent-shares) says.
+- **Alerts need none.** Their rules for an agent host use only the basics.
 
 Both Mako and the agent have to be newer than 26.12.2.
 
@@ -263,6 +273,8 @@ Both Mako and the agent have to be newer than 26.12.2.
 2. On the host, run `mako-agent approve` in a terminal.
 3. Compare the two codes, both groups of each. If they match, type `y`.
 4. Mako asks whether you did that yourself. Tick the box and press "Yes, save the approval".
+
+The rest of the host then shows by itself.
 
 **If the codes differ, say no on both sides.** Another computer may then sit between Mako and the host. Do not ask again
 over the same network until you know why.
@@ -280,6 +292,31 @@ Run these commands as the user that the agent runs as. If the agent has a folder
 sudo -u <user> -- mako-agent --state /srv/mako-agent approve
 ```
 
+### After the update
+
+Agents newer than 26.12.4 keep the details back from their first start. For each host with an agent:
+
+1. On Servers, look whether the host says "Approved". An approval from before counts, so that host needs none.
+2. If it does not, approve your Mako as above. An agent at 26.12.3 or 26.12.4 can do that before you update it, and then
+    nothing goes missing. Update an older one first.
+3. [Update the agent](#update-an-agent). Until then it shows everything to anyone who can reach it.
+
+What Mako saved before stays, and so do your notes. The docs and the log go on once the host approves your Mako.
+
+**For many hosts**, press "Ask for approval" on several of them, one after the other. Each has a code of its own and
+waits 10 minutes. You can give each code to its host over SSH:
+
+```sh
+ssh <host> .local/bin/mako-agent approve <code>
+```
+
+With a code, the command asks nothing and approves only the request with that code. Take the code from the window of
+your Mako and from nowhere else.
+
+**An older Mako** beside a new agent still shows the basics and stays connected, but it cannot say what the agent keeps
+back. The list of processes is empty, a host with no docs yet waits for its first look, and "Update" gets no answer.
+Approve a Mako at 26.12.3 or 26.12.4 to get the rest. An older one cannot be approved, so update it.
+
 ### Take it back
 
 If you lose a computer that has an approved Mako, take its approval back on each host. List the approvals, then take one
@@ -290,21 +327,24 @@ mako-agent approvals
 mako-agent revoke 3fa9c21e
 ```
 
-Both also work while the agent is stopped. A Mako that is connected loses its approval at once, and still sees the
-stats. To give one up from Mako, press "Approved" of the host on Servers, then "Give up approval".
+Both also work while the agent is stopped. A Mako that is connected loses its approval at once, and from then on gets
+only the basics. It keeps what it saved before. To give one up from Mako, press "Approved" of the host on Servers, then
+"Give up approval".
 
 ### When you need a new one
 
 - You installed the agent again with an empty folder.
 - Mako lost its key, which is in the keyring of your computer. Every host then needs a new approval.
+- Another computer took the place of the host. With a docs folder, Mako asks which computer it is when you change the
+  address. Say "A new computer", and Mako forgets the approval of the old one and tells you how to take it back there.
 
-A restart, an update, or another name or address of the host needs none.
+A restart, an update, another name, or a new address of the same computer needs none.
 
 ### The folder of the agent
 
 The folder holds the certificate of the agent and its list of approved Makos. Whoever has a copy of it, or can write to
-it, can pass as that agent. So keep it out of shared places and treat a backup of it as a secret. The agent offers no
-approval while other users can write to its folder. It still sends stats, and its log says why.
+it, can pass as that agent. So keep it out of shared places and treat a backup of it as a secret. While other users can
+write to its folder, the agent offers no approval and shows every Mako only the basics. Its log says why.
 
 ## Move a setup
 
@@ -366,6 +406,8 @@ closed.
 | SSH and this computer | The same | Each hour while Mako is open |
 | TrueNAS | Version, hardware, apps with their ports, and containers | Each hour while Mako is open |
 
+An agent gives all of this only to a Mako that you [approved](#approve-a-mako) on its host.
+
 For a host with no agent, Mako compares once you pick a folder. It finds what changed while it was closed at its next
 look, and says between which two looks that was.
 
@@ -405,7 +447,8 @@ Over SSH, the same holds for the user that Mako signs in with.
 
 An agent updates only when someone tells it to. Any of these does it:
 
-- Press "Update" in Mako, on Servers or on the page of the host. Mako marks each agent that is behind.
+- Press "Update" in Mako, on Servers or on the page of the host. Mako marks each agent that is behind. An agent newer
+  than 26.12.4 takes this order only from a Mako that you [approved](#approve-a-mako) on its host.
 - Run `mako-agent update` on the host, then restart the agent.
 - Run the install command again.
 

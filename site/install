@@ -11,9 +11,9 @@
 #   MAKO_AGENT_STATE         the folder for the certificate, the last seven days of readings, every change to this host
 #                            that the agent found and the Makos that the agent approved
 #   MAKO_AGENT_LISTEN        the address and port to listen on, such as 192.0.2.10:7332
-#   MAKO_AGENT_NO_INVENTORY  true to keep the hardware, software, containers and open ports of this host from Mako, false
-#                            to share them again
-#   MAKO_AGENT_NO_UPDATE     true to refuse the order to update from Mako, false to take it again
+#   MAKO_AGENT_NO_INVENTORY  true to keep the hardware, software, containers and open ports of this host from approved
+#                            Makos too, false to share them with those again
+#   MAKO_AGENT_NO_UPDATE     true to refuse the order to update from Mako, false to take it again from approved ones
 
 # The shell reads a group to its end before it runs any of it, so a download that breaks off runs nothing.
 {
@@ -104,7 +104,7 @@
       say "" "This is not a service, since this user has no systemd. Start the agent by hand:" \
         "  $(manual_command)"
       say_firewall
-      say_next "Once the agent runs, a Mako can ask it for approval later"
+      say_next
       return
     fi
     wait_for_agent
@@ -115,7 +115,7 @@
       keep_after_logout
       say_firewall
     fi
-    say_next "A Mako can ask this agent for approval later"
+    say_next
   }
 
   uninstall() {
@@ -281,29 +281,34 @@ UNIT
   say_next() {
     address=$(uname -n)
     [ "$(port)" = 7332 ] || address="$address:$(port)"
-    # These versions have no inventory to share.
+    basics="the CPU, GPU, memory, disk, network, load and temperatures of this host"
+    more=", and update the agent"
+    # These versions keep nothing back, and the first two have no inventory to share.
     case "$no_inventory $version" in
-    true* | *" 26.12.1" | *" 26.12.2") sees="the stats of this host" ;;
-    *) sees="the stats, hardware, software, containers and open ports of this host" ;;
+    *" 26.12."[12] | true*" 26.12."[34]) sees="the stats of this host" ;;
+    *" 26.12."[34]) sees="the stats, hardware, software, containers and open ports of this host" ;;
+    *)
+      sees="$basics"
+      more=""
+      ;;
     esac
+    [ "$no_update" != true ] || more=""
     say "" "Next, in Mako: open Servers, choose + Add host and Agent, and type the address of this host, such as" \
       "  $address"
-    # Older versions cannot approve a Mako.
-    if "$program" approve --help >/dev/null 2>&1; then
-      say "$1, for features that change this host. To approve one, run:" \
-        "  $(approve_command)" \
-        "Nothing needs that now."
-    fi
     # Later versions have no token.
     if [ "$version" = 26.12.1 ]; then
       say "Mako also asks for a token. To see it, run:" \
         "  \"$program\" --state \"$state\" token"
-    elif [ "$no_update" = true ]; then
-      say "Anyone who can reach port $(port) can see $sees." \
-        "So keep it on a network you trust."
     else
-      say "Anyone who can reach port $(port) can see $sees," \
-        "and update the agent. So keep it on a network you trust."
+      say "Anyone who can reach port $(port) can see $sees$more." \
+        "So keep it on a network you trust."
+    fi
+    [ "$sees" != "$basics" ] || say "The agent shows the rest only to a Mako that you approve here."
+    # Older versions cannot approve a Mako.
+    if "$program" approve --help >/dev/null 2>&1; then
+      say "To approve your Mako, if you have not yet, press \"Not approved\" of this host on Servers, then" \
+        "\"Ask for approval\". Then run here:" \
+        "  $(approve_command)"
     fi
   }
 

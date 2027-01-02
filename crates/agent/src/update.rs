@@ -6,7 +6,7 @@ use tokio::sync::watch;
 
 use crate::Error;
 
-/// Takes the orders to update from every connected Mako, and tells them all how it goes.
+/// Takes the orders to update that approved Makos send, and tells every connected one how it goes.
 #[derive(Clone)]
 pub struct Orders {
   answer: UpdateOrders,
@@ -86,7 +86,7 @@ pub async fn watch(updater: Option<Updater>, orders: &Orders) -> PathBuf {
       Ok(None) => orders.end(UpdateState::Newest),
       Err(error) => {
         eprintln!("mako-agent: cannot update: {error}");
-        // Anyone who can reach this agent can hear this, so the error itself stays in the log.
+        // Every approved Mako can hear this, so the error itself stays in the log.
         let reason = match &error {
           Error::Update(error) => error.reason(),
           _ => "The update stopped.",

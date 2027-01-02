@@ -53,9 +53,9 @@ pub fn exported(socket: &Socket) -> Option<[u8; 32]> {
 /// Reads an agent. With an interval, it asks for a snapshot that often alone, and drops what comes sooner from an agent
 /// that does not know such a wish. Without one, it follows `pace` below a second, if the agent offers that.
 ///
-/// Mako takes any certificate, since stats are worth nothing to a thief. When an agent approved this Mako, the approval
-/// has the certificate of that one. Any other agent hears nothing that tells which Mako this is, and what it says about
-/// the docs and the change log counts for nothing.
+/// Mako takes any certificate, since it sends no secret to an agent that it does not know. When an agent approved this
+/// Mako, the approval has the certificate of that one. Any other agent hears nothing that tells which Mako this is, and
+/// what it says about the docs and the change log counts for nothing.
 pub async fn run(
   host: &Target,
   token: Option<&String>,

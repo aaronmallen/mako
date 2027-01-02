@@ -170,7 +170,7 @@ section{padding:64px 0}
 <div class="panel card"><h3>A graph for each metric</h3><p>Each graph has a box of its own at first, and each host a line in it. Drag a graph by its name to put it beside, above or under another. Drop it in the middle of one, and both share that box behind tabs. Switch the range from live to 30 days. Point at a graph for each host's value at that moment, or at a host to make its line stand out.</p></div>
 <div class="panel card"><h3>Built for TrueNAS</h3><p>Mako reads pools, ZFS ARC, apps and containers straight from the TrueNAS API. It marks apps that have an update or need action, and the overview counts them for each server.</p></div>
 <div class="panel card"><h3>A full view per host</h3><p>Open a host for panels with its CPU, GPU, memory, disks, network, latency and load, and its apps or top processes below. Pick a core or a network interface to see its graph. Move, size and hide the panels for each host.</p></div>
-<div class="panel card"><h3>History without gaps</h3><p>Readings go into a local database on your computer. Agents keep their own while Mako is closed and send them when it opens again. Mako marks a host whose agent is behind, and one press updates it.</p></div>
+<div class="panel card"><h3>History without gaps</h3><p>Readings go into a local database on your computer. Agents keep their own while Mako is closed and send them when it opens again. Mako marks a host whose agent is behind, and one press updates it once you approved your Mako there.</p></div>
 <div class="panel card"><h3>Set up your way</h3><p>Give each host a color, a description and a place in the list. Light and dark modes follow your system or your choice.</p></div>
 <div class="panel card"><h3>Careful by default</h3><p>Keys live in your system keyring, and Mako never saves your TrueNAS password. TrueNAS logins drop to a read-only role where TrueNAS offers it. Updates are signed, and Mako installs them when you say so.</p></div>
 </div>
@@ -190,7 +190,7 @@ section{padding:64px 0}
 <div class="panel sources">
 <div><span class="chip" style="color:var(--strong)">This machine</span><span>Mako reads the computer it runs on. Nothing to install and no address to give.</span></div>
 <div><span class="chip" style="color:var(--accent-ink)">TrueNAS API</span><span>Sign in with your TrueNAS username and password, and Mako makes its own API key. Or paste a key you made. Mako reads live stats, pools and apps.</span></div>
-<div><span class="chip" style="color:var(--good)">Agent</span><span>A small agent sends stats every second, or as often as every 100 ms while you watch the host with a shorter redraw interval. It keeps recent history while Mako is closed. You update it from Mako with one press. <a href="#agent">Get the agent</a></span></div>
+<div><span class="chip" style="color:var(--good)">Agent</span><span>A small agent sends stats every second, or to an approved Mako as often as every 100 ms while you watch the host with a shorter redraw interval. It keeps recent history while Mako is closed. Once you approved your Mako, one press there updates the agent. <a href="#agent">Get the agent</a></span></div>
 <div><span class="chip" style="color:var(--warn)">SSH</span><span>For Linux and macOS hosts where you cannot install anything. Mako uses your own SSH login, which must work with no password prompt. History has gaps while Mako is closed.</span></div>
 </div>
 </div>
@@ -229,7 +229,7 @@ section{padding:64px 0}
 <div class="grid3">
 <div class="panel card"><h3>Alerts while Mako is closed</h3><p>A watcher that Mako starts on your computer watches your hosts and sends alerts to PagerDuty, Discord, Sentry or a webhook, also after you close Mako. Rules cover a host that is down, a full disk, a hot CPU and more. Turn it on in the app: add a destination, then a rule.</p></div>
 <div class="panel card"><h3>What an alert holds</h3><p>Names of hosts, rules, disks and apps, numbers and versions. Never an address, a key or a process. The keys of your destinations stay in a file on your computer that only you can read, and on Windows its administrators. It is not encrypted. <a href="https://aaronmallen.dev/aaron/mako#alerts">How alerts work</a></p></div>
-<div class="panel card" id="approval"><h3>Approve a Mako</h3><p>Tell an agent which Mako is yours: compare a code and say yes on the host. Without approval, a Mako can read what the agent shares and order an update, and nothing more. No feature needs approval yet.</p></div>
+<div class="panel card" id="approval"><h3>Approve a Mako</h3><p>Tell an agent which Mako is yours: compare a code and say yes on the host. Only an approved Mako sees the processes, hardware, software, containers, open ports and change log of the host, gets readings faster than once a second, and can update the agent. Any other sees the basics: CPU, GPU, memory, disk, network, load and temperatures. <a href="https://aaronmallen.dev/aaron/mako#approve-a-mako">How to approve</a></p></div>
 </div>
 </div>
 </section>
@@ -258,7 +258,7 @@ section{padding:64px 0}
 <a class="btn" data-file="agentMacosIntel" href="https://aaronmallen.dev/aaron/mako/releases">macOS Intel</a>
 <a class="btn" data-file="agentWindows" href="https://aaronmallen.dev/aaron/mako/releases">Windows</a>
 </div>
-<p>Then open the app on your computer, go to Servers, add the host and give its address. There is no token. Anyone who can reach port 7332 can see its stats, hardware, software, containers and open ports, ask for ten readings a second, and update the agent to the newest signed release. Keep that port on a network you trust. You can also approve a Mako at the host, so that the agent knows it from any other. That hides nothing: it is for later features that change a host.</p>
+<p>Then open the app on your computer, go to Servers, add the host and give its address. There is no token. You see the basics at once: CPU, GPU, memory, disk, network, load and temperatures. For the rest, press "Not approved" of the host, then "Ask for approval", and run <code>mako-agent approve</code> on the host. Anyone who can reach port 7332 can read the basics too, with the names of disks, network interfaces and GPUs. Keep that port on a network you trust.</p>
 </div>
 </div>
 </section>

@@ -346,7 +346,7 @@ impl Drop for Lab {
 
 /// The command that the script names for approving a Mako.
 fn approve_command(said: &str) -> Option<&str> {
-  let (_, rest) = said.split_once("To approve one, run:\n")?;
+  let (_, rest) = said.split_once("Then run here:\n")?;
   rest.lines().next().map(str::trim)
 }
 
@@ -527,10 +527,10 @@ fn it_says_how_to_approve_a_mako() {
     // The program is not on the path.
     let command = format!("\"{}\" approve", lab.agent().display());
     let words = format!(
-      "A Mako can ask this agent for approval later, for features that change this host. To approve one, run:\n  \
-       {command}\nNothing needs that now.\nAnyone who can reach port"
+      "To approve your Mako, if you have not yet, press \"Not approved\" of this host on Servers, then\n\"Ask for \
+       approval\". Then run here:\n  {command}\n"
     );
-    assert!(said.contains(&words), "{said}");
+    assert!(said.ends_with(&words), "{said}");
     // The agent here is built for this system, so it has a default of its own when the script plays the other one.
     if cfg!(target_os = "macos") == (system == "Darwin") {
       let approved = lab.approve(&command);
@@ -564,8 +564,7 @@ fn it_says_how_to_start_the_agent_with_no_systemd() {
     is_installed && said.contains("This is not a service") && !said.contains("runs now"),
     "{said}"
   );
-  let words = "Once the agent runs, a Mako can ask it for approval later, for features that change this host.";
-  assert!(said.contains(words), "{said}");
+  assert!(approve_command(&said).is_some(), "{said}");
   assert!(lab.agent().exists() && !lab.service().exists());
 }
 
@@ -596,29 +595,30 @@ fn it_says_what_others_can_do_with_the_agent() {
     }
     let (is_installed, said) = lab.install(&[]);
     assert!(is_installed, "{said}");
-    let (_, last) = said.split_once("Nothing needs that now.\n").unwrap();
+    let (_, last) = said.split_once("  squid\n").unwrap();
+    let (last, _) = last.split_once("To approve your Mako").unwrap();
     last.replace(&lab.path("").display().to_string(), "")
   };
   let all = "the stats, hardware, software, containers and open ports of this host";
   let stats = "the stats of this host";
   let says = |sees: &str, can_update: bool| {
-    let more = if can_update { ",\nand update the agent. " } else { ".\n" };
-    format!("Anyone who can reach port 7332 can see {sees}{more}So keep it on a network you trust.\n")
+    let more = if can_update { ", and update the agent" } else { "" };
+    format!("Anyone who can reach port 7332 can see {sees}{more}.\nSo keep it on a network you trust.\n")
   };
+  let basics = "the CPU, GPU, memory, disk, network, load and temperatures of this host";
+  let guarded = says(basics, false) + "The agent shows the rest only to a Mako that you approve here.\n";
   let token = "Mako also asks for a token. To see it, run:\n  \"home/.local/bin/mako-agent\" --state \
                \"home/.local/state/mako-agent\" token\n";
   let (inventory, update) = ("MAKO_AGENT_NO_INVENTORY", "MAKO_AGENT_NO_UPDATE");
-  assert_eq!(last(&[], VERSION), says(all, true));
-  assert_eq!(
-    last(&[(inventory, "false"), (update, "false")], VERSION),
-    says(all, true)
-  );
-  assert_eq!(last(&[(update, "true")], VERSION), says(all, false));
-  assert_eq!(last(&[(inventory, "true")], VERSION), says(stats, true));
-  assert_eq!(
-    last(&[(inventory, "true"), (update, "true")], VERSION),
-    says(stats, false)
-  );
+  assert_eq!(last(&[], VERSION), guarded);
+  assert_eq!(last(&[(inventory, "true"), (update, "true")], VERSION), guarded);
+  // These keep nothing back.
+  assert_eq!(last(&[], "26.12.3"), says(all, true));
+  let old = "26.12.4";
+  assert_eq!(last(&[(inventory, "false"), (update, "false")], old), says(all, true));
+  assert_eq!(last(&[(update, "true")], old), says(all, false));
+  assert_eq!(last(&[(inventory, "true")], old), says(stats, true));
+  assert_eq!(last(&[(inventory, "true"), (update, "true")], old), says(stats, false));
   assert_eq!(last(&[], "26.12.2"), says(stats, true));
   assert_eq!(last(&[], "26.12.1"), token);
 }
@@ -664,7 +664,7 @@ fn it_shares_one_state_folder_with_a_shell_and_keeps_it() {
       }
       let (is_installed, said) = lab.install(&[]);
       assert!(is_installed, "{said}");
-      assert!(said.contains("squid:") && said.contains("can see the stats"), "{said}");
+      assert!(said.contains("squid:") && said.contains("can see the CPU"), "{said}");
       let token = lab.token(Some(&state));
       // The agent here is built for this system, so it has a default of its own when the script plays the other one.
       if cfg!(target_os = "macos") == (system == "Darwin") || has_folder {

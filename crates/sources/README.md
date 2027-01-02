@@ -31,10 +31,10 @@ It needs nothing of Mako's own: no settings file and no keyring. So an agent can
 Mako remembers the certificate that a TrueNAS host showed first. If another one comes that this computer does not trust,
 Mako stops and sends no key.
 
-Mako takes any certificate from an agent, since stats are worth nothing to a thief. When an agent approved this Mako,
-`Source::with_approval` has the certificate of that one. Mako compares it on each connection, also when this computer
-trusts the other one. Only a match gets the key's proof and what needs approval. With another certificate the stats
-still flow, and `Event::Approval` says so.
+Mako takes any certificate from an agent, since it sends no secret to one that it does not know. When an agent approved
+this Mako, `Source::with_approval` has the certificate of that one. Mako compares it on each connection, also when this
+computer trusts the other one. Only a match gets the key's proof and what needs approval. With another certificate Mako
+still takes the stats, but no docs, and `Event::Approval` says so.
 
 A token of 26.12.1 names the certificate of its agent, and only that certificate gets the secret of the token. Any other
 agent gets an empty one, which each agent since 26.12.2 takes.

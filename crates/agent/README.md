@@ -47,8 +47,8 @@ name that stays the same: one for the folder, which starts with `a`, and a numbe
 first, with the new entries in it, so a stop in between loses none. A look that finds nothing new changes no file but
 the time of `inventory.json`.
 
-The agent offers approval only when all of this is true. In every other case it sends stats, and its log says once why
-it offers none.
+The agent offers approval only when all of this is true. In every other case it sends every Mako only the basics, and
+its log says once why it offers no approval.
 
 - **It holds the folder alone.** It locks `agent.lock` for as long as it runs. A second agent on the folder waits 10
   seconds for the lock and then goes on without it. So does one on a file system with no locks.
@@ -71,7 +71,7 @@ the Mako when its approval ends. So far there is one protected request: a Mako g
 | Any Mako | Only an approved Mako |
 | --- | --- |
 | CPU, GPU, memory, disk, network and load, now and for the last seven days | Processes and their users, and containers |
-| Temperatures and the space of each disk | What the host is, and the change log |
+| Temperatures, the space of each disk, the uptime, and the names of disks, network interfaces and GPUs | What the host is, and the change log |
 | The name and version of the agent, whether an update runs or failed, and how many tries there were | The order to update, and why an update failed |
 | One reading a second at most | Readings as often as every 100 ms |
 
@@ -122,7 +122,7 @@ Each side proves that it knows the secret, and the agent goes first. So another 
 that is gone learns nothing and cannot answer. A command looks at the lock on `agent.lock` before it looks at the port,
 since a killed agent leaves its files there.
 
-If the agent cannot open that port, it sends stats and offers no approval.
+If the agent cannot open that port, it sends only the basics and offers no approval.
 
 `mako-agent approve` shows what waits and asks. It sends the ID of the request that was on the screen, so another one
 that came meanwhile is never meant. It is the only way that an approval comes into being.
