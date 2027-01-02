@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
 
 ## [Unreleased]
 
+## [27.1.1] - 2027-01-01
+
 ### Added
 
 - On Overview, you can now make a row of graphs taller or lower. Drag the space under a graph, or press Tab until the
@@ -98,17 +100,11 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
 - Mako no longer hangs when a pipe takes the place of its settings file, and it refuses settings larger than 32 MB.
 - On macOS, a key that you deleted no longer comes back when Mako cannot lock its file for the keys. Mako then changes
   no key and says so.
-- When another program changes where the link of a theme leads while you save the theme, Mako no longer writes over the
-  file that the link led to.
 - Damage to the list of what an import still needs no longer lets Mako use an old key of a host. Mako keeps the parts of
   the list that it can read, and asks for the key of each TrueNAS host when it cannot tell which ones are old.
-- When two Makos repair a damaged key at once, the second one now keeps the key that the first one made, so agents need
-  not approve Mako again.
-- Mako now exports a setup that it can import again when the settings file names a panel twice.
 - On Linux, the launcher of Mako now names its window, so that a dock shows Mako's icon and one button for both.
 - After you save a theme, its old colors no longer come back for a moment.
 - The change log of a host no longer leaves out a change because you copied the same line below an entry.
-- When you save a theme, Mako no longer spoils a color that has a nonbreaking space before it in the file.
 - Mako and the watcher no longer delete a copy that you made beside a theme or `watcher.json` with a name such as
   `.watcher.json.backup`.
 - After you pick a docs folder, Changes and a host's log show the first entries at once. They could say "0 entries" and
@@ -428,7 +424,8 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
 
 - Initial release
 
-[Unreleased]: https://aaronmallen.dev/aaron/mako/compare/26.12.4...HEAD
+[Unreleased]: https://aaronmallen.dev/aaron/mako/compare/27.1.1...HEAD
+[27.1.1]: https://aaronmallen.dev/aaron/mako/compare/26.12.4...27.1.1
 [26.12.4]: https://aaronmallen.dev/aaron/mako/compare/26.12.3...26.12.4
 [26.12.3]: https://aaronmallen.dev/aaron/mako/compare/26.12.2...26.12.3
 [26.12.2]: https://aaronmallen.dev/aaron/mako/compare/26.12.1...26.12.2
