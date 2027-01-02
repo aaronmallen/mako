@@ -168,6 +168,8 @@ pub async fn run(
   }
   let patience = if interval.is_some() { SLOW_PATIENCE } else { PATIENCE };
   let mut last = None;
+  // Whether a reading on this connection was from now.
+  let mut was_current = false;
   let mut deadline = Instant::now() + patience;
   let mut ping = Ping::new(Instant::now());
   loop {
@@ -289,11 +291,15 @@ pub async fn run(
         snapshot,
       } => {
         let at = snapshot.at().saturating_add(behind);
-        if !is_possible(at) {
-          // The newest reading ends the gap that the next history fills, so this one may not count. Somebody may have set
-          // a clock right since the greeting, and a new connection compares the two again.
-          return Err(Error::Protocol("the clock of the host is not what it was".into()));
+        // A host that reads slowly repeats an old reading to each new connection. So an old one says something only after
+        // a current one. Then a clock was set, or this one waited while a computer slept or the network was away.
+        let is_old = at < mako_model::now().saturating_sub(FARTHEST);
+        if !is_possible(at) || is_old && was_current {
+          // The newest reading ends the gap that the next history fills, so this one may not count. A new connection
+          // compares the two clocks again and brings the history of the time between.
+          return Err(Error::WrongTime);
         }
+        was_current |= !is_old;
         let is_extra = interval.is_some_and(|interval| is_too_soon(last, snapshot.at(), interval));
         if !is_extra {
           last = Some(snapshot.at());
@@ -463,6 +469,8 @@ pub mod stand_in {
     pub is_away: bool,
     /// Whether it knows no TLS newer than 1.2.
     pub is_old_tls: bool,
+    /// How old its readings are, in milliseconds.
+    pub lag: i64,
     pub look: Option<Look>,
     /// What it says about looking at its host.
     pub looks: Option<bool>,
@@ -546,6 +554,7 @@ pub mod stand_in {
         interval_ms: None,
         is_away: false,
         is_old_tls: false,
+        lag: 0,
         look: None,
         looks: None,
         offer: None,
@@ -993,7 +1002,7 @@ pub mod stand_in {
         _ = timer.tick(), if is_streaming => {
           let snapshot = {
             let script = lock(script);
-            Box::new(script.snapshot.clone().with_at(mako_model::now() + script.clock))
+            Box::new(script.snapshot.clone().with_at(mako_model::now() + script.clock - script.lag))
           };
           say(&mut socket, is_open, Response::Snapshot { snapshot }).await?;
         }
@@ -1095,6 +1104,25 @@ mod tests {
         self.agent.until(&format!("{next:?}"), has_heard).await;
         assert_eq!(self.agent.script().heard[self.seen..], *next);
         self.seen += next.len();
+      }
+
+      /// Waits for so many readings that are old or current, and returns how often Mako connected until then.
+      async fn readings(&mut self, count: usize, are_old: bool) -> usize {
+        let (mut connections, mut seen) = (0, 0);
+        while seen < count {
+          match self.event().await {
+            Event::Connected(_) => {
+              connections += 1;
+              assert!(connections < 4, "it connects again and again");
+            }
+            Event::Snapshot(snapshot) => {
+              seen += usize::from(are_old == (snapshot.at() < mako_model::now() - FARTHEST));
+            }
+            Event::Slow => panic!("no reading counts"),
+            _ => {}
+          }
+        }
+        connections
       }
     }
 
@@ -1506,24 +1534,87 @@ mod tests {
 
     #[tokio::test]
     async fn it_goes_on_after_somebody_set_the_clock_of_the_host() {
-      let started = Instant::now();
-      let mut lab = Lab::start_with_clock(None, None, -3_600_000).await;
-      while !matches!(lab.event().await, Event::Snapshot(_)) {}
-      lab.agent.script().clock = 0;
-      let mut is_back = false;
-      loop {
-        match lab.event().await {
-          Event::Connected(_) => is_back = true,
-          Event::Snapshot(snapshot) => {
-            assert!((snapshot.at() - mako_model::now()).abs() <= slack(started) + 1000);
-            if is_back {
-              break;
+      for clock in [-3_600_000, 3_600_000] {
+        let started = Instant::now();
+        let mut lab = Lab::start_with_clock(None, None, clock).await;
+        while !matches!(lab.event().await, Event::Snapshot(_)) {}
+        lab.agent.script().clock = 0;
+        let mut is_back = false;
+        loop {
+          match lab.event().await {
+            Event::Connected(_) => is_back = true,
+            Event::Snapshot(snapshot) => {
+              assert!((snapshot.at() - mako_model::now()).abs() <= slack(started) + 1000);
+              if is_back {
+                break;
+              }
             }
+            Event::Slow => panic!("no reading counts"),
+            _ => {}
           }
-          Event::Slow => panic!("no reading counts"),
-          _ => {}
         }
       }
+    }
+
+    #[tokio::test]
+    async fn it_waits_longer_each_time_and_asks_for_no_more_when_the_times_stay_wrong() {
+      let mut lab = Lab::start(None, None).await;
+      assert_eq!(lab.readings(1, false).await, 1);
+      // So no current reading comes before the first one on a later connection.
+      lab.agent.script().lag = mako_model::now();
+      let (mut ends, mut pauses) = (0, Vec::new());
+      let mut ended = None;
+      while pauses.len() < 2 {
+        // From before every other reading, and then from the future.
+        for at in [0, i64::MAX] {
+          let snapshot = Box::new(Snapshot::default().with_at(at));
+          lab.agent.whisper(&Response::Snapshot {
+            snapshot,
+          });
+        }
+        loop {
+          match lab.event().await {
+            Event::Disconnected {
+              ..
+            } => {
+              ends += 1;
+              ended = Some(Instant::now());
+            }
+            Event::Connected(_) => {
+              pauses.extend(ended.take().map(|ended| ended.elapsed()));
+              break;
+            }
+            _ => {}
+          }
+        }
+      }
+      assert_eq!(ends, 2);
+      assert!(pauses[1] >= Duration::from_millis(3900), "{pauses:?}");
+      lab
+        .agent
+        .until("three requests", |script| script.histories.len() == 3)
+        .await;
+      let asked = lab.agent.script().histories.clone();
+      assert_eq!(asked[0], None);
+      assert!(
+        asked[1] > Some(mako_model::now() - FARTHEST) && asked.is_sorted(),
+        "{asked:?}"
+      );
+    }
+
+    /// Readings wait while this computer sleeps, and a host can be slow for longer than five minutes.
+    #[tokio::test]
+    async fn it_connects_once_for_old_readings_and_then_takes_them() {
+      let mut lab = Lab::start(None, None).await;
+      assert_eq!(lab.readings(1, false).await, 1);
+      lab.agent.script().lag = 3_600_000;
+      assert_eq!(lab.readings(3, true).await, 1);
+      // The same once more, after a current one.
+      lab.agent.script().lag = 0;
+      assert_eq!(lab.readings(1, false).await, 0);
+      lab.agent.script().lag = 3_600_000;
+      assert_eq!(lab.readings(3, true).await, 1);
+      assert_eq!(lab.agent.script().histories.len(), 3);
     }
 
     /// An agent that guards gives this Mako a reading each second until it approves it, whatever Mako asked for.

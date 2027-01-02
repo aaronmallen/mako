@@ -73,6 +73,9 @@ pub enum Error {
   Tls(#[from] rustls::Error),
   #[error("{0}")]
   WebSocket(#[from] Box<tungstenite::Error>),
+  /// A new connection compares the clock of the host with the one of Mako again.
+  #[error("unexpected reply: the time of a reading does not fit the clock of Mako")]
+  WrongTime,
 }
 
 impl Error {
@@ -92,7 +95,8 @@ impl Error {
       | Self::SshProgram(_)
       | Self::SshShell(_)
       | Self::Status(_)
-      | Self::Tls(_) => Cause::CannotRead,
+      | Self::Tls(_)
+      | Self::WrongTime => Cause::CannotRead,
       Self::CertificateChanged {
         ..
       }

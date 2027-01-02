@@ -14,6 +14,8 @@ use crate::{AskKey, Error, Event, agent, local, pace::Pace, ssh, truenas};
 const LOOK_AGAIN: Duration = Duration::from_secs(600);
 /// How many events may wait for whoever listens to a source. Then the source reads no more from its host.
 pub const MOST_EVENTS: usize = 64;
+/// How long a connection has to last before times that do not fit count as new trouble.
+const STEADY: Duration = Duration::from_secs(60);
 const WATCHER_INTERVAL: Duration = Duration::from_secs(10);
 
 /// When a host needs its next look. It outlives a connection, so that a host that comes and goes is not read each time.
@@ -114,7 +116,12 @@ impl Reporter {
   pub async fn send(&mut self, event: Event) {
     match &event {
       Event::Connected(_) => self.connected = true,
-      Event::Snapshot(snapshot) => self.latest = Some(snapshot.at()),
+      // An old reading would ask for history that is here already. One from the future only counts until somebody sets the
+      // clock of this computer right.
+      Event::Snapshot(snapshot) => {
+        let latest = self.latest.filter(|latest| agent::is_possible(*latest));
+        self.latest = latest.max(Some(snapshot.at()));
+      }
       _ => {}
     }
     if self.sender.send(event).await.is_err() {
@@ -188,8 +195,10 @@ impl Source {
     let mut pace = Pace::new(self.pace.take());
     let mut delay = 2;
     let mut ping_failures = 0;
+    let mut wrong_time_delay = 2;
     loop {
       pace.catch_up();
+      let started = Instant::now();
       let result = match self.host.source() {
         SourceType::Agent => {
           let approval = (self.approval.as_ref(), &self.key);
@@ -244,6 +253,14 @@ impl Source {
       }
       if std::mem::take(&mut reporter.connected) {
         delay = 2;
+      }
+      if matches!(error, Error::WrongTime) {
+        // The host did connect, and a lie in each connection may not make Mako connect again and again at once.
+        if started.elapsed() >= STEADY {
+          wrong_time_delay = 2;
+        }
+        delay = wrong_time_delay;
+        wrong_time_delay = (delay * 2).min(30);
       }
       sleep(Duration::from_secs(delay)).await;
       delay = (delay * 2).min(30);
