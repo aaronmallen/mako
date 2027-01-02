@@ -246,6 +246,12 @@ impl HostState {
     true
   }
 
+  /// Whether the approval is `NotKnown` because the agent did not answer the proof on this connection. Then the user can
+  /// ask for a new approval or forget this one, as for a lost one.
+  pub const fn gave_no_answer(&self) -> bool {
+    self.link.gave_no_answer()
+  }
+
   /// Forgets what the agent said about approval, since the connection has ended.
   pub(crate) fn hang_up(&mut self) {
     self.link = Link::default();

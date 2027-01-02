@@ -144,14 +144,19 @@ impl Errand {
 
 impl Monitor {
   /// Asks the agent of a host for approval, and returns whether it does. `petitions` shows how it goes. It asks no
-  /// agent that cannot give one now, that approved this Mako, or that this Mako asks already. Only when the user agreed
-  /// may it replace a damaged key, since every other host then has to approve this Mako again.
+  /// agent that cannot give one now, that approved this Mako, or that this Mako asks already. One that did not answer
+  /// whether its approval holds counts as one that did not approve. Only when the user agreed may it replace a damaged
+  /// key, since every other host then has to approve this Mako again.
   pub fn ask_approval(&self, host: &str, may_replace_key: bool) -> bool {
     let Some(state) = self.state(host) else {
       return false;
     };
-    let is_approved = matches!(state.approval(), None | Some(Approval::Approved | Approval::NotKnown));
-    if is_approved || !state.is_online() || state.offering() != Offering::Offered {
+    let may_ask = match state.approval() {
+      None | Some(Approval::Approved) => false,
+      Some(Approval::NotKnown) => state.gave_no_answer(),
+      Some(Approval::Lost(_) | Approval::Never) => true,
+    };
+    if !may_ask || !state.is_online() || state.offering() != Offering::Offered {
       return false;
     }
     let name = mako_model::clean_name(&mako_collector::computer_name());
@@ -484,7 +489,8 @@ mod tests {
 
   use mako_config::SourceType;
   use mako_model::{Ending, Offer, PublicKey, Reading};
-  use mako_sources::agent_stand_in::StandIn as Agent;
+  use mako_sources::{Approval as Heard, Event, agent_stand_in::StandIn as Agent};
+  use tokio::sync::mpsc::unbounded_channel;
 
   use super::*;
   use crate::monitor::tests::monitor::{Lab, block_settings, host, open_with, wait};
@@ -572,6 +578,59 @@ mod tests {
       use pretty_assertions::assert_eq;
 
       use super::*;
+
+      #[test]
+      fn it_asks_an_agent_that_did_not_answer_the_proof() {
+        let lab = Lab::new();
+        let (agent, known) = lab.add("box");
+        lab.until_approved("box", &known);
+        let apply = |event| {
+          let watches = lab.monitor.watches();
+          lock(&watches[0].state).apply(&event);
+        };
+        // On a new connection the answer can still come in time.
+        apply(Event::Disconnected {
+          cause: mako_model::Cause::NoAnswer,
+          reason: "closed".into(),
+          stop: None,
+        });
+        apply(Event::Connected("agent".into()));
+        apply(Event::Agent {
+          changes: unbounded_channel().0,
+          guards: true,
+          looks: Some(true),
+          offer: Some(Offer::Offered),
+          order: unbounded_channel().0,
+          orders: None,
+          protected: mako_sources::ProtectedRequests::default(),
+          version: "26.12.5".into(),
+        });
+        assert!(lab.state("box").is_online());
+        assert_eq!(lab.state("box").approval(), Some(Approval::NotKnown));
+        assert!(!lab.monitor.ask_approval("box", false));
+        assert!(lab.monitor.forget_approval("box").is_err());
+        // A late answer counts.
+        apply(Event::Approval(Heard::NoAnswer));
+        apply(Event::Approval(Heard::Approved(known.id)));
+        assert!(!lab.monitor.ask_approval("box", false));
+
+        apply(Event::Approval(Heard::NoAnswer));
+        assert_eq!(lab.state("box").approval(), Some(Approval::NotKnown));
+        assert!(lab.monitor.ask_approval("box", false));
+        wait("no code", || matches!(lab.step("box"), PetitionStep::Code { .. }));
+        let id = agent.script().petitions[0].id;
+        agent.confirm(id);
+        lab.until_confirmed("box");
+        lab.monitor.settle_petition("box", true);
+        assert_eq!(
+          lab.end("box"),
+          PetitionEnd::Approved {
+            id,
+            old: None,
+          }
+        );
+        assert_eq!(agent.script().approved, [(*lab.key.public(), id)]);
+      }
 
       #[test]
       fn it_asks_nobody_without_a_key_it_may_use() {

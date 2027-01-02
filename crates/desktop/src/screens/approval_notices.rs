@@ -182,6 +182,7 @@ fn owner(left: &LeftApproval) -> String {
 const fn reason(why: LeftReason) -> &'static str {
   match why {
     LeftReason::Asked => "A request ended after the host said yes.",
+    LeftReason::Forgotten => "You forgot it while the agent did not say whether it holds.",
     LeftReason::NoAnswer => "The agent did not answer when Mako told it to take this Mako off its list.",
     LeftReason::NotSaved => "The agent took this Mako off its list and could not save that.",
     LeftReason::NotTold => "Mako could not tell the host when you removed it.",

@@ -61,6 +61,11 @@ impl Link {
     }
   }
 
+  /// Whether the agent greeted Mako and then did not answer the proof in time. A later answer ends this.
+  pub const fn gave_no_answer(&self) -> bool {
+    matches!(self.said, Some(Heard::NoAnswer))
+  }
+
   pub fn greet(&mut self, guards: bool, offer: Option<Offer>, requests: &ProtectedRequests) {
     self.guards = Some(guards);
     self.offer = Some(offer);

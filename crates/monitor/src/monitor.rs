@@ -488,14 +488,22 @@ impl Monitor {
       }));
   }
 
-  /// Forgets a lost approval. The agent hears nothing, and the host then reads as never approved.
+  /// Forgets an approval that is lost, or that the agent did not answer for. The agent hears nothing, and the host then
+  /// reads as never approved. When the agent did not answer, a note stays, since the host may still list this Mako.
   pub fn forget_approval(&self, name: &str) -> Result<(), Error> {
     self.change(|| {
-      let approval = self.state(name).and_then(|state| state.approval());
-      if !matches!(approval, Some(Approval::Lost(_))) {
-        return Err(Error::ApprovalNotLost(name.to_owned()));
-      }
-      let settings = self.commit(|settings| Ok(settings.without_approval(name)))?;
+      let state = self
+        .state(name)
+        .filter(|state| state.gave_no_answer() || matches!(state.approval(), Some(Approval::Lost(_))))
+        .ok_or_else(|| Error::ApprovalNotLost(name.to_owned()))?;
+      // The words for a lost approval said already whether the host may still list it.
+      let note = Some(state)
+        .filter(HostState::gave_no_answer)
+        .and_then(|state| left_behind(&self.settings(), &state, LeftReason::Forgotten));
+      let settings = self.commit(|settings| {
+        let settings = settings.without_approval(name);
+        Ok(note.clone().into_iter().fold(settings, Settings::with_left_approval))
+      })?;
       // The next connection has no key to show, so it does not tell the agent which Mako this is.
       self.stop_watch(name);
       self.show_changes(settings.hosts());
@@ -3772,6 +3780,36 @@ pub mod tests {
       use pretty_assertions::assert_eq;
 
       use super::*;
+
+      #[test]
+      fn it_forgets_an_approval_that_the_agent_does_not_answer_for() {
+        let lab = Lab::new();
+        let (_agent, known) = lab.add("box");
+        lab.until_approved("box", &known);
+        let silence = Event::Approval(mako_sources::Approval::NoAnswer);
+        lock(&lab.monitor.watches()[0].state).apply(&silence);
+        assert_eq!(lab.state("box").approval(), Some(Approval::NotKnown));
+        lab.monitor.forget_approval("box").unwrap();
+        let is_forgotten = || {
+          assert_eq!(lab.saved("box"), None);
+          assert_eq!(lab.state("box").approval(), Some(Approval::Never));
+          let left = lab.monitor.left_approvals();
+          assert_eq!(left.len(), 1);
+          assert_eq!(
+            (left[0].id, left[0].host.as_str(), left[0].why),
+            (known.id, "box", LeftReason::Forgotten)
+          );
+        };
+        is_forgotten();
+        // The answer comes late, also on the next connection.
+        let answer = Event::Approval(mako_sources::Approval::Approved(known.id));
+        for _ in 0..2 {
+          lock(&lab.monitor.watches()[0].state).apply(&answer);
+          is_forgotten();
+          wait("no stats", || lab.state("box").is_online());
+        }
+        is_forgotten();
+      }
 
       #[test]
       fn it_forgets_only_a_lost_approval_and_tells_the_agent_nothing() {

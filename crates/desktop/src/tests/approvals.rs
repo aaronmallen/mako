@@ -607,6 +607,11 @@ fn it_shows_a_notice_for_each_approval_that_stayed() {
       "Mako was closed while it told the agent to take this Mako off its list.",
       false,
     ),
+    (
+      LeftReason::Forgotten,
+      "You forgot it while the agent did not say whether it holds.",
+      false,
+    ),
     (LeftReason::OldKey, "It is for a key that Mako had before.", false),
   ];
   let mut expected = Vec::new();

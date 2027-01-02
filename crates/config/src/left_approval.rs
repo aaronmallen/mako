@@ -17,6 +17,8 @@ pub struct LeftApproval {
 pub enum LeftReason {
   /// The agent said that somebody confirmed the approval, and the user has not said whether that is so.
   Asked,
+  /// The user forgot the approval while the agent did not answer whether it holds. Mako told the agent nothing.
+  Forgotten,
   /// Mako told the agent to take the approval off, and the agent did not answer.
   NoAnswer,
   /// The agent took the approval off its list and could not save that.
