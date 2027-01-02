@@ -536,8 +536,10 @@ mod tests {
       .with_docs_links(vec!["zq-link".into()])
       .with_left_approval(LeftApproval {
         address: "zq-left.lan".into(),
+        certificate: Some(approval.certificate),
         host: "zq-left".into(),
         id: approval.id,
+        key: Some(approval.key),
         why: LeftReason::Removed,
       })
       .with_host(host.clone())

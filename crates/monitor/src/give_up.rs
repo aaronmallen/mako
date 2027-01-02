@@ -73,7 +73,7 @@ impl Monitor {
 
   /// Tells an agent without holding up anything else, and keeps the note about the approval up to date.
   pub(crate) fn tell_agent(&self, host: &Host, known: KnownAgent) {
-    let note = left_approval(host, known.id, LeftReason::Telling);
+    let note = left_approval(host, &known, LeftReason::Telling);
     let entry = (note.address.clone(), note.id);
     lock(&self.telling).push(entry.clone());
     let (file, settings, telling) = (self.file.clone(), self.settings.clone(), self.telling.clone());
@@ -92,7 +92,10 @@ impl Monitor {
       };
       let noted = tokio::task::block_in_place(|| {
         commit(&file, &settings, |settings| {
+          let is_noted = |left: &LeftApproval| left.address == note.address && left.id == note.id;
           Ok(match why {
+            // A new approval of the same host settled it meanwhile.
+            _ if !settings.left_approvals().iter().any(is_noted) => settings,
             Some(why) => settings.with_left_approval(LeftApproval {
               why,
               ..note
@@ -173,11 +176,13 @@ pub fn is_told(telling: &[(String, ApprovalId)], left: &LeftApproval) -> bool {
     .any(|(address, id)| *address == left.address && *id == left.id)
 }
 
-pub fn left_approval(host: &Host, id: ApprovalId, why: LeftReason) -> LeftApproval {
+pub fn left_approval(host: &Host, known: &KnownAgent, why: LeftReason) -> LeftApproval {
   LeftApproval {
     address: host.address().clone(),
+    certificate: Some(known.certificate),
     host: host.name().clone(),
-    id,
+    id: known.id,
+    key: Some(known.key),
     why,
   }
 }
@@ -199,7 +204,7 @@ pub fn left_behind(settings: &Settings, state: &HostState, why: LeftReason) -> O
     Approval::Lost(LostApproval::NotListed) => return None,
     _ => why,
   };
-  Some(left_approval(host, known.id, why))
+  Some(left_approval(host, known, why))
 }
 
 /// Asks an agent to take an approval off its list. It counts as gone only when the saved list is without it.
@@ -377,7 +382,7 @@ mod tests {
         std::fs::write(&path, settings).unwrap();
         lab.monitor.edit_host("crate", ssh, "").unwrap();
         let left = lab.monitor.left_approvals();
-        let note = left_approval(&host("crate", &agent), known.id, LeftReason::OtherSource);
+        let note = left_approval(&host("crate", &agent), &known, LeftReason::OtherSource);
         assert_eq!(left, [note]);
         assert!(!is_asked(&agent));
         assert_eq!(agent.script().approved.len(), 1);
@@ -533,19 +538,22 @@ mod tests {
         wait("the agent was not asked", || is_asked(&agent));
         let new = agent.approve(lab.key.public());
         lab.monitor.remove_host("box").unwrap();
-        lab.add_with("box", &agent, Some(new.clone()));
         assert_eq!(lab.monitor.telling()[0].id, known.id);
+        lab.add_with("box", &agent, Some(new.clone()));
+        lab.until_approved("box", &new);
+        // The new approval took the place of the old one, so the end of the wait brings no notice back.
+        wait("the notice is still there", || lab.monitor.telling().is_empty());
+        assert!(!lock(&lab.monitor.telling).is_empty());
         agent.hang_up();
         lab.until_told();
-        assert_eq!(lab.left(), [LeftReason::NoAnswer]);
+        assert_eq!(lab.left(), []);
         lab.until_approved("box", &new);
 
         agent.script().reaction = Reaction::Act;
         lab.remove("box", true);
         wait("still approved", || agent.script().approved.is_empty());
         lab.until_told();
-        assert_eq!(lab.monitor.left_approvals()[0].id, known.id);
-        assert_eq!(lab.left(), [LeftReason::NoAnswer]);
+        assert_eq!(lab.left(), []);
       }
 
       #[test]
@@ -580,7 +588,7 @@ mod tests {
           lab.remove("box", expected != LeftReason::Removed);
           lab.until_told();
           let left = lab.monitor.left_approvals();
-          assert_eq!(left, [left_approval(&host("box", &agent), known.id, expected)]);
+          assert_eq!(left, [left_approval(&host("box", &agent), &known, expected)]);
           assert_eq!(is_asked(&agent), expected == LeftReason::NotSaved);
           lab
             .monitor
@@ -618,10 +626,7 @@ mod tests {
         } = lab;
         drop(monitor);
         let left = open_with(&folder, &keyring).left_approvals();
-        assert_eq!(
-          left,
-          [left_approval(&host("box", &agent), known.id, LeftReason::Telling)]
-        );
+        assert_eq!(left, [left_approval(&host("box", &agent), &known, LeftReason::Telling)]);
         assert!(!left[0].why.is_certain());
       }
 

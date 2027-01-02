@@ -9,8 +9,8 @@ use std::{
 };
 
 use mako_config::{
-  DocsTab, File, Gem, Host, KeyError, Keyring, Layout, LeftReason, Panel, Remembering, Settings, SourceType,
-  SystemKeyring, Themes,
+  DocsTab, File, Gem, Host, KeyError, Keyring, Layout, LeftApproval, LeftReason, Panel, Remembering, Settings,
+  SourceType, SystemKeyring, Themes,
 };
 use mako_docs::{Answer, Noted, Notes, Page, Problem, Saved, Stamp};
 use mako_model::{Averager, Cause, Key, KnownAgent, Look, Reading};
@@ -928,15 +928,20 @@ impl Monitor {
             // Two hosts in the list can be one agent, which gave the newer approval through the other one. Mako saves one
             // for each connection, so that no agent makes it write all the time. The state has the newest.
             Event::Approval(Heard::Approved(id)) => {
-              if let Some(known) = known.as_mut().filter(|known| known.id != id && !has_saved_id) {
-                has_saved_id = true;
+              if let Some(known) = &mut known {
                 let new = KnownAgent {
                   id,
                   ..known.clone()
                 };
-                match tokio::task::block_in_place(|| save_approval(&file, &settings, &name, &new)) {
-                  Ok(()) => *known = new,
-                  Err(error) => log::warn!("{name}: cannot save the new ID of its approval: {error}"),
+                let is_new = known.id != id && !has_saved_id;
+                let is_settled = |left: &LeftApproval| left.is_settled(host.address(), &new);
+                if is_new || lock(&settings).left_approvals().iter().any(is_settled) {
+                  has_saved_id |= is_new;
+                  match tokio::task::block_in_place(|| save_approval(&file, &settings, &host, &new, is_new)) {
+                    Ok(()) if is_new => *known = new,
+                    Ok(()) => {}
+                    Err(error) => log::warn!("{name}: cannot save how its approval stands: {error}"),
+                  }
                 }
               }
               Ok(())
@@ -1198,21 +1203,31 @@ fn record(store: &Store, host: &str, readings: &[Reading]) -> Result<(), mako_st
   tokio::task::block_in_place(|| store.record(host, readings))
 }
 
-/// Saves the ID that an approval has now, if the host still has that approval. It takes the same one lock as
-/// `save_owner`.
+/// Saves what the agent of a host says about its approval, if the host still has that approval: it settles the notices
+/// about older ones, and the ID can be a new one. It takes the same one lock as `save_owner`.
 fn save_approval(
   file: &File,
   settings: &Mutex<Settings>,
-  name: &str,
+  host: &Host,
   known: &KnownAgent,
+  is_new: bool,
 ) -> Result<(), mako_config::Error> {
   commit(file, settings, |settings| {
-    Ok(settings.with_changed_host_by(name, |host| match host.approval() {
-      Some(saved) if saved.certificate == known.certificate && saved.key == known.key => {
-        host.with_approval(Some(known.clone()))
-      }
-      _ => host,
-    }))
+    let saved = settings.hosts().iter().find(|saved| saved.name() == host.name());
+    let is_same = saved.is_some_and(|saved| {
+      let approval = saved.approval();
+      saved.address() == host.address()
+        && approval.is_some_and(|saved| saved.certificate == known.certificate && saved.key == known.key)
+    });
+    if !is_same {
+      return Ok(settings);
+    }
+    let settings = settings.without_settled_approvals(host.address(), known);
+    Ok(if is_new {
+      settings.with_changed_host_by(host.name(), |host| host.with_approval(Some(known.clone())))
+    } else {
+      settings
+    })
   })?;
   Ok(())
 }

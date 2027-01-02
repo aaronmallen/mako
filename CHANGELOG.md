@@ -131,6 +131,8 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
   and `/System/Volumes/Data` on a Mac. Only the one with the shortest name shows, and an alert that is open on another
   ends by itself. On Linux and macOS, two drives with the same numbers now both show. Update the agents on your hosts
   for it.
+- When a host approves your Mako again, the notice on Servers about its old approval goes away. Dismiss a notice from an
+  older version yourself.
 
 ### Security
 

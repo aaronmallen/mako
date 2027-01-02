@@ -143,8 +143,10 @@ pub fn id() -> ApprovalId {
 pub fn left(host: &str, id: &str, why: LeftReason) -> LeftApproval {
   LeftApproval {
     address: format!("{host}.lan"),
+    certificate: None,
     host: host.into(),
     id: id.parse().unwrap(),
+    key: None,
     why,
   }
 }

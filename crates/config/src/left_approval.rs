@@ -1,14 +1,39 @@
-use mako_model::ApprovalId;
+use mako_model::{ApprovalId, Bytes, KnownAgent};
 use serde::{Deserialize, Deserializer, Serialize, de::IgnoredAny};
 
 /// An approval that stays on an agent while Mako does not watch its host any more.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct LeftApproval {
   pub address: String,
+  /// The certificate of the agent. A notice from 26.12.4 or older has none.
+  #[serde(default, deserialize_with = "lenient", skip_serializing_if = "Option::is_none")]
+  pub certificate: Option<Bytes<32>>,
   /// The name that the host had in Mako.
   pub host: String,
   pub id: ApprovalId,
+  /// The `id` of the key that the agent approved. It is there when the certificate is.
+  #[serde(default, deserialize_with = "lenient", skip_serializing_if = "Option::is_none")]
+  pub key: Option<Bytes<32>>,
   pub why: LeftReason,
+}
+
+impl LeftApproval {
+  /// Whether this is the approval that Mako has for a host at this address.
+  pub fn is_used(&self, address: &str, known: &KnownAgent) -> bool {
+    self.id == known.id && self.is_same_agent(known).unwrap_or(self.address == address)
+  }
+
+  /// Whether nothing is left on the host, now that the agent at this address says that it lists `known`. An agent lists
+  /// one approval for each key, so a newer one takes the place of this one. Somebody can copy an agent to another
+  /// computer, which then has a list of its own, so the address counts beside the certificate.
+  pub fn is_settled(&self, address: &str, known: &KnownAgent) -> bool {
+    self.address == address && self.is_same_agent(known).unwrap_or(self.id == known.id)
+  }
+
+  /// Whether the same agent approved the same key, or nothing when the notice does not say.
+  fn is_same_agent(&self, known: &KnownAgent) -> Option<bool> {
+    Some(self.certificate? == known.certificate && self.key? == known.key)
+  }
 }
 
 /// Why an approval was left on its agent.

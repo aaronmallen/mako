@@ -7,7 +7,7 @@ use std::{
 
 use getset::{CopyGetters, Getters, WithSetters};
 use jiff::{ZonedDateTime, fmt::strtime};
-use mako_model::{ApprovalId, Item, ItemId, Metric};
+use mako_model::{ApprovalId, Item, ItemId, KnownAgent, Metric};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::{
@@ -632,6 +632,12 @@ impl Settings {
     self
       .left_approvals
       .retain(|left| left.address != address || left.id != id);
+    self
+  }
+
+  /// Forgets the notices that are settled, now that the agent at this address says that it lists this approval.
+  pub fn without_settled_approvals(mut self, address: &str, known: &KnownAgent) -> Self {
+    self.left_approvals.retain(|left| !left.is_settled(address, known));
     self
   }
 }

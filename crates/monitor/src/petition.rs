@@ -95,7 +95,7 @@ impl Errand {
       });
     }
     // The note comes first, so that it is there however Mako ends.
-    let note = left_approval(&self.host, id, LeftReason::Asked);
+    let note = left_approval(&self.host, &known, LeftReason::Asked);
     let noted = tokio::task::block_in_place(|| {
       commit(&self.file, &self.settings, |settings| {
         Ok(settings.with_left_approval(note))
@@ -201,7 +201,7 @@ impl Monitor {
   }
 
   /// The approvals that may be left on hosts. One that the user still has to answer for is not left yet, and neither is
-  /// one that Mako tells the agent about now.
+  /// one that Mako tells the agent about now, or one that a host in the list uses.
   pub fn left_approvals(&self) -> Vec<LeftApproval> {
     let settings = self.settings();
     let entries = &self.petitions.lock().1;
@@ -209,10 +209,17 @@ impl Monitor {
       let mut open = entries.iter().filter(|entry| entry.is_open());
       open.any(|entry| entry.known.as_ref().is_some_and(|known| known.id == left.id))
     };
+    let is_used = |left: &&LeftApproval| {
+      let mut hosts = settings.hosts().iter();
+      hosts.any(|host| {
+        let approval = host.approval();
+        approval.is_some_and(|known| left.is_used(host.address(), known))
+      })
+    };
     let telling = lock(&self.telling);
     let left = settings.left_approvals().iter();
     left
-      .filter(|left| !is_open(left) && !is_told(&telling, left))
+      .filter(|left| !is_open(left) && !is_told(&telling, left) && !is_used(left))
       .cloned()
       .collect()
   }
@@ -286,19 +293,19 @@ impl Monitor {
       return Ok(None);
     };
     let asked = host.clone();
-    let old = host.approval().filter(|old| old.key != known.key).map(|old| old.id);
+    let old = host.approval().filter(|old| old.key != known.key);
     let settings = self.update_settings(|settings| {
       let settings = settings
         .without_left_approval(&petition.address, known.id)
         .with_changed_host_by(&petition.host, |host| host.with_approval(Some(known.clone())));
       match old {
-        Some(id) => settings.with_left_approval(left_approval(&asked, id, LeftReason::OldKey)),
+        Some(old) => settings.with_left_approval(left_approval(&asked, old, LeftReason::OldKey)),
         None => settings,
       }
     })?;
     self.stop_watch(&petition.host);
     self.show_changes(settings.hosts());
-    Ok(Some(old))
+    Ok(Some(old.map(|old| old.id)))
   }
 
   /// Takes the request that waits for the user, so that they answer it once.
@@ -485,10 +492,10 @@ async fn run_out(deadline: i64) {
 
 #[cfg(test)]
 mod tests {
-  use std::sync::atomic::Ordering;
+  use std::{slice, sync::atomic::Ordering};
 
   use mako_config::SourceType;
-  use mako_model::{Ending, Offer, PublicKey, Reading};
+  use mako_model::{Bytes, Ending, Offer, PublicKey, Reading};
   use mako_sources::{Approval as Heard, Event, agent_stand_in::StandIn as Agent};
   use tokio::sync::mpsc::unbounded_channel;
 
@@ -843,6 +850,46 @@ mod tests {
       }
     }
 
+    mod left_approvals {
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      #[test]
+      fn it_leaves_out_an_approval_that_a_host_in_the_list_uses() {
+        let lab = Lab::new();
+        let (agent, known) = lab.add("box");
+        let used = left_approval(&host("box", &agent), &known, LeftReason::Removed);
+        let copy = LeftApproval {
+          address: "copy.lan".into(),
+          ..used.clone()
+        };
+        let old = LeftApproval {
+          certificate: None,
+          key: None,
+          ..used.clone()
+        };
+        let elsewhere = LeftApproval {
+          address: "other.lan".into(),
+          ..old.clone()
+        };
+        for used in [used, old] {
+          let notices = [used, copy.clone(), elsewhere.clone()];
+          let add = |settings| notices.iter().cloned().fold(settings, Settings::with_left_approval);
+          lab.monitor.update_settings(add).unwrap();
+          // The one at another address may be about a copy of the agent, so it only waits.
+          assert_eq!(lab.monitor.left_approvals(), slice::from_ref(&elsewhere));
+          agent.hang_up();
+          wait("the notice is still there", || lab.notes().len() == 2);
+          assert_eq!(lab.monitor.left_approvals(), slice::from_ref(&elsewhere));
+        }
+        agent.take_back();
+        lab.until_lost("box", LostApproval::NotListed);
+        lab.monitor.remove_host("box").unwrap();
+        assert_eq!(lab.monitor.left_approvals(), [copy, elsewhere]);
+      }
+    }
+
     mod petitions {
       use pretty_assertions::assert_eq;
 
@@ -936,6 +983,51 @@ mod tests {
         assert_eq!(lab.end("box"), approved);
         assert_eq!(lab.saved("box").unwrap().certificate.to_string(), presented);
         assert_eq!(lab.notes(), [(known.id, LeftReason::OldKey)]);
+      }
+
+      #[test]
+      fn it_drops_the_notice_of_the_approval_that_the_new_one_replaces() {
+        let lab = Lab::new();
+        let (agent, known) = lab.add("box");
+        let silence = Event::Approval(Heard::NoAnswer);
+        lock(&lab.monitor.watches()[0].state).apply(&silence);
+        lab.monitor.forget_approval("box").unwrap();
+        let forgotten = left_approval(&host("box", &agent), &known, LeftReason::Forgotten);
+        assert_eq!(lab.monitor.left_approvals(), slice::from_ref(&forgotten));
+        // Each of these may still stand: a copy of the agent, another agent that had the address, an older key, and one
+        // from an older Mako, which did not save whose it is.
+        let id = || ApprovalId::random().unwrap();
+        let others = [
+          LeftApproval {
+            address: "copy.lan".into(),
+            id: id(),
+            ..forgotten.clone()
+          },
+          LeftApproval {
+            certificate: Some(Bytes::random().unwrap()),
+            id: id(),
+            ..forgotten.clone()
+          },
+          LeftApproval {
+            id: id(),
+            key: Some(Bytes::random().unwrap()),
+            ..forgotten.clone()
+          },
+          LeftApproval {
+            certificate: None,
+            id: id(),
+            key: None,
+            ..forgotten
+          },
+        ];
+        let add = |settings| others.iter().cloned().fold(settings, Settings::with_left_approval);
+        lab.monitor.update_settings(add).unwrap();
+        lab.ask_and_confirm("box", &agent);
+        assert_eq!(lab.monitor.left_approvals().len(), 5);
+        lab.monitor.settle_petition("box", true);
+        assert!(matches!(lab.end("box"), PetitionEnd::Approved { .. }));
+        wait("the notice is still there", || lab.monitor.left_approvals() == others);
+        assert_eq!(lab.notes().len(), 4);
       }
 
       #[test]

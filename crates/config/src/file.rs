@@ -329,8 +329,10 @@ pub mod tests {
     fn left(address: &str, id: ApprovalId) -> LeftApproval {
       LeftApproval {
         address: address.into(),
+        certificate: None,
         host: "pi".into(),
         id,
+        key: None,
         why: crate::LeftReason::Asked,
       }
     }
@@ -442,6 +444,10 @@ pub mod tests {
         let good = "{ address = 'pi.lan', host = 'pi', id = '3fa9c21e', why = 'asked' }";
         for (list, expected) in [
           (format!("[{good}, 7, {{ id = '3fa9c21e' }}]"), 1),
+          (
+            format!("[{}]", good.replace("host =", "certificate = 'bad', key = 7, host =")),
+            1,
+          ),
           ("'none'".into(), 0),
           ("[]".into(), 0),
         ] {
@@ -1315,7 +1321,11 @@ pub mod tests {
           .without_host("pi")
           .with_left_approval(left("pi.lan", one))
           .with_left_approval(left("pi.lan", two))
-          .with_left_approval(left("box.lan", one))
+          .with_left_approval(LeftApproval {
+            certificate: Some(Bytes::random().unwrap()),
+            key: Some(Bytes::random().unwrap()),
+            ..left("box.lan", one)
+          })
           .with_left_approval(LeftApproval {
             why: crate::LeftReason::Removed,
             ..left("pi.lan", one)
@@ -1327,7 +1337,7 @@ pub mod tests {
         let less = settings.clone().without_left_approval("pi.lan", one);
         file.save(&settings, &less).unwrap();
         let settings = file.load().unwrap();
-        assert_eq!(settings.left_approvals(), [left("pi.lan", two), left("box.lan", one)]);
+        assert_eq!(settings.left_approvals(), &after.left_approvals()[..2]);
         let none = settings
           .clone()
           .without_left_approval("pi.lan", two)
