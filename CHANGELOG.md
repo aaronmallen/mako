@@ -151,6 +151,9 @@ The format is based on [Keep a Changelog], and this project adheres to [CalVer].
   and errors in it. Mako also closes the logs that it already has.
 - When you give a host a new address and say "A new computer", Mako forgets the approval of the old one and tells you
   how to take it back there. Then approve your Mako on the new one. Before, Mako took no docs from it.
+- The version and the error texts that an agent sends now show as one line of limited length. Any computer that answered
+  at the address of a host could put lines of its own on Servers, or push the page out of sight. Text that is no version
+  no longer counts as one, so Mako offers no update for it.
 - On macOS, Mako and the agent now also look at the access list of a file, which `chmod +a` adds. Others could read a
   key or change where alerts go through one, although the file looked private. If the agent now refuses its folder, run
   `chmod -RN` on it.

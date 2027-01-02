@@ -14,6 +14,8 @@ use crate::{AskKey, Error, Event, agent, local, pace::Pace, ssh, truenas};
 const LOOK_AGAIN: Duration = Duration::from_secs(600);
 /// How many events may wait for whoever listens to a source. Then the source reads no more from its host.
 pub const MOST_EVENTS: usize = 64;
+/// How many characters Mako shows of why a connection ended.
+const REASON_LIMIT: usize = 1000;
 /// How long a connection has to last before times that do not fit count as new trouble.
 const STEADY: Duration = Duration::from_secs(60);
 const WATCHER_INTERVAL: Duration = Duration::from_secs(10);
@@ -244,7 +246,8 @@ impl Source {
       reporter
         .send(Event::Disconnected {
           cause: error.cause(),
-          reason: error.to_string(),
+          // An error can repeat what a host sent.
+          reason: mako_model::clean(&error.to_string(), REASON_LIMIT),
           stop,
         })
         .await;

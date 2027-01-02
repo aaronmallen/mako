@@ -422,6 +422,8 @@ mod tests {
         ("26.12.1", "26.12.1"),
         ("", "26.12.1"),
         ("new", "26.12.1"),
+        // What Mako makes of a version that it had to clean.
+        ("26.12.1…", "26.12.9"),
         ("26.12.1", "?"),
       ] {
         assert!(!is_older(version, than), "{version} and {than}");
