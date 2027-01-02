@@ -1280,11 +1280,11 @@ mod tests {
     async fn it_stops_pinging_after_two_connections_end_at_the_first_ping() {
       let mut link = Link::start(OLDER).await;
       link.nas.script().on_ping = OnPing::HangUp;
-      for latency in [Latency::Pending, Latency::NoAnswer] {
+      // Mako tries again after this time.
+      for (pause, latency) in [(2, Latency::Pending), (4, Latency::NoAnswer)] {
         tokio::time::advance(PING).await;
         while !matches!(link.event().await, Event::Disconnected { .. }) {}
-        // Mako tries again after this time.
-        tokio::time::advance(Duration::from_secs(2)).await;
+        tokio::time::advance(Duration::from_secs(pause)).await;
         assert_eq!(link.sample().await, latency);
       }
       // By now it has asked for the apps once more, and the live stats come with them.

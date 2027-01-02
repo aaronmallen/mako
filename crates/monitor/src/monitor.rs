@@ -899,6 +899,7 @@ impl Monitor {
       let mut ask = None;
       let mut has_saved_id = false;
       let mut averager = Averager::default();
+      let mut is_all_saved = true;
       let ingest = async {
         while let Some(event) = receiver.recv().await {
           if !matches!(event, Event::Snapshot(_)) {
@@ -911,11 +912,25 @@ impl Monitor {
             ask = Some(changes.clone());
             has_saved_id = false;
           }
+          let has_readings = matches!(
+            event,
+            Event::CertificateChanged { .. }
+              | Event::Disconnected { .. }
+              | Event::History(_)
+              | Event::Slow
+              | Event::Snapshot(_)
+          );
           let saved = match event {
             Event::AskingKeyOwner(is_saved) => {
               match tokio::task::block_in_place(|| save_owner(&file, &settings, &name, String::new())) {
                 Ok(()) => drop(is_saved.send(())),
                 Err(error) => log::error!("{name}: cannot save that Mako asks who owns the key: {error}"),
+              }
+              Ok(())
+            }
+            Event::AskingSaved(answer) => {
+              if std::mem::replace(&mut is_all_saved, true) {
+                let _ = answer.send(());
               }
               Ok(())
             }
@@ -1005,6 +1020,7 @@ impl Monitor {
           };
           if let Err(error) = saved {
             log::error!("{name}: {error}");
+            is_all_saved &= !has_readings;
           }
         }
       };
@@ -3133,7 +3149,8 @@ pub mod tests {
             script.look = Some(look(900_000, "another"));
             script.entries = vec![entry(1_000_000)];
           }
-          agent.hang_up();
+          // The pause would grow with each lost connection.
+          hide_and_show(&lab.monitor);
           wait("no new connection", || agent.script().histories.len() == attempt + 1);
           wait("offline", || lab.state("box").is_online());
           for response in [
@@ -5158,7 +5175,7 @@ pub mod tests {
     }
 
     mod watch {
-      use mako_model::{Entry, EntryKind, Offer};
+      use mako_model::{Entry, EntryKind, Offer, Response};
       use mako_sources::stand_in::{Answer, Certificate};
       use pretty_assertions::assert_eq;
 
@@ -5180,6 +5197,39 @@ pub mod tests {
       }
 
       #[test]
+      fn it_asks_again_for_history_that_it_could_not_save() {
+        let lab = Lab::new();
+        let agent = lab.agent();
+        agent.script().is_away = true;
+        lab.add_with("box", &agent, None);
+        lab.monitor.set_collecting(false);
+        let start = mako_model::now() - 7_200_000;
+        let at = start + 3_600_000;
+        lab
+          .monitor
+          .store
+          .record("box", &[Reading::default().with_at(start)])
+          .unwrap();
+        break_history(&lab.folder, &format!("INSERT ON readings WHEN new.at = {at}"), false);
+        agent.script().is_away = false;
+        lab.monitor.set_collecting(true);
+        let lose = |connections: usize| {
+          wait("no stats", || lab.state("box").snapshot().is_some());
+          agent.whisper(&Response::History {
+            readings: vec![Reading::default().with_at(at)],
+          });
+          agent.whisper_text("no message".into());
+          wait("no new connection", || agent.script().histories.len() == connections);
+          agent.script().histories[connections - 1]
+        };
+        // The live readings after it are saved, and hide no gap.
+        assert_eq!(lose(2), Some(start));
+        assert!(lab.monitor.store.latest("box").unwrap() > Some(at));
+        sql(&lab.folder, "DROP TRIGGER broken");
+        assert!(lose(3) >= Some(at));
+      }
+
+      #[test]
       fn it_follows_an_approval_through_the_agent_and_the_keyring() {
         let lab = Lab::new();
         let (agent, known) = lab.add("box");
@@ -5194,35 +5244,36 @@ pub mod tests {
 
         *lock(&lab.keyring.own_key) = Some("mako-key1-damaged".into());
         agent.hang_up();
+        // From here a new watch reads the agent each time, since the pause grows with each lost connection.
         lab.until_lost("box", LostApproval::DamagedKey);
         lab.lose_key();
-        agent.hang_up();
+        hide_and_show(&lab.monitor);
         lab.until_lost("box", LostApproval::NoKey);
         *lock(&lab.keyring.own_key) = Some(Key::random().unwrap().to_text().to_string());
-        agent.hang_up();
+        hide_and_show(&lab.monitor);
         lab.until_lost("box", LostApproval::AnotherKey);
         lab.keyring.is_locked.store(true, Ordering::SeqCst);
-        agent.hang_up();
+        hide_and_show(&lab.monitor);
         lab.until_lost("box", LostApproval::KeyringLocked("the keyring is locked".into()));
 
         lab.keyring.is_locked.store(false, Ordering::SeqCst);
         *lock(&lab.keyring.own_key) = Some(lab.key.to_text().to_string());
         agent.script().offer = None;
-        agent.hang_up();
+        hide_and_show(&lab.monitor);
         lab.until_lost("box", LostApproval::OldAgent);
         agent.script().offer = Some(Offer::Unavailable);
-        agent.hang_up();
+        hide_and_show(&lab.monitor);
         lab.until_lost("box", LostApproval::Unavailable);
         {
           let mut script = agent.script();
           script.is_old_tls = true;
           script.offer = Some(Offer::Offered);
         }
-        agent.hang_up();
+        hide_and_show(&lab.monitor);
         lab.until_lost("box", LostApproval::OldTls);
         assert_eq!(lab.state("box").offering(), Offering::OldTls);
         agent.script().is_old_tls = false;
-        agent.hang_up();
+        hide_and_show(&lab.monitor);
         lab.until_approved("box", &again);
       }
 
@@ -5289,7 +5340,8 @@ pub mod tests {
         agent.approve(lab.key.public());
         check(Details::Open, 1);
         let again = |connections: usize| {
-          agent.hang_up();
+          // The pause would grow with each lost connection.
+          hide_and_show(&lab.monitor);
           wait("no new connection", || agent.script().histories.len() == connections);
         };
         lab.lose_key();

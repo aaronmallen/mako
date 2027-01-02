@@ -32,6 +32,9 @@ pub enum Event {
   /// Mako is about to send a key the old way to learn who owns it. The source waits until the listener has saved that
   /// and says so here, and sends nothing if the listener drops this instead.
   AskingKeyOwner(UnboundedSender<()>),
+  /// The source is about to connect again. Whoever keeps the history says so here when all that came since the last of
+  /// these is saved, and drops this when something is not. Then the source asks the host for that time again.
+  AskingSaved(UnboundedSender<()>),
   /// The host shows another certificate than the one Mako knows, so nothing was sent to it.
   CertificateChanged {
     known: String,

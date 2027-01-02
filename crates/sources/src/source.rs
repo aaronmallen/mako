@@ -1,9 +1,12 @@
 use std::{path::PathBuf, time::Duration};
 
 use getset::WithSetters;
-use mako_model::{Inventory, KnownAgent, Look, SourceType, Target};
+use mako_model::{Inventory, KnownAgent, Look, Reading, SourceType, Target};
 use tokio::{
-  sync::{mpsc::Sender, watch},
+  sync::{
+    mpsc::{self, Sender},
+    watch,
+  },
   time::{Instant, sleep},
 };
 use zeroize::Zeroizing;
@@ -16,7 +19,7 @@ const LOOK_AGAIN: Duration = Duration::from_secs(600);
 pub const MOST_EVENTS: usize = 64;
 /// How many characters Mako shows of why a connection ended.
 const REASON_LIMIT: usize = 1000;
-/// How long a connection has to last before times that do not fit count as new trouble.
+/// How long a connection has to last before its end counts as new trouble.
 const STEADY: Duration = Duration::from_secs(60);
 const WATCHER_INTERVAL: Duration = Duration::from_secs(10);
 
@@ -58,12 +61,49 @@ impl Looks {
   }
 }
 
+/// How long Mako waits before it connects again, in seconds. Each wait is twice as long as the one before.
+struct Pause {
+  /// The wait after the next connection that ends early. It grows apart from `next`, so that a host that was away for
+  /// long and drops its first connection is back soon.
+  early: u64,
+  next: u64,
+}
+
+impl Pause {
+  const LONGEST: u64 = 30;
+  const SHORTEST: u64 = 2;
+
+  const fn new() -> Self {
+    Self {
+      early: Self::SHORTEST,
+      next: Self::SHORTEST,
+    }
+  }
+
+  /// Returns the wait after a connection that lasted this long, or after a try that made none.
+  fn after(&mut self, lasted: Option<Duration>) -> Duration {
+    if let Some(lasted) = lasted {
+      if lasted >= STEADY {
+        self.early = Self::SHORTEST;
+      }
+      self.next = self.early;
+      self.early = (self.early * 2).min(Self::LONGEST);
+    }
+    let pause = self.next;
+    self.next = (pause * 2).min(Self::LONGEST);
+    Duration::from_secs(pause)
+  }
+}
+
 pub struct Reporter {
   connected: bool,
   is_watcher: bool,
+  /// The newest reading that is saved with all before it, as far as Mako knows.
   latest: Option<i64>,
   looks: Looks,
   sender: Sender<Event>,
+  /// The newest reading that came since `latest` was set.
+  sent: Option<i64>,
 }
 
 impl Reporter {
@@ -74,6 +114,7 @@ impl Reporter {
       latest,
       looks: Looks::default(),
       sender,
+      sent: None,
     }
   }
 
@@ -118,16 +159,28 @@ impl Reporter {
   pub async fn send(&mut self, event: Event) {
     match &event {
       Event::Connected(_) => self.connected = true,
-      // An old reading would ask for history that is here already. One from the future only counts until somebody sets the
-      // clock of this computer right.
-      Event::Snapshot(snapshot) => {
-        let latest = self.latest.filter(|latest| agent::is_possible(*latest));
-        self.latest = latest.max(Some(snapshot.at()));
-      }
+      Event::History(readings) => self.sent = self.sent.max(readings.iter().map(Reading::at).max()),
+      Event::Snapshot(snapshot) => self.sent = self.sent.max(Some(snapshot.at())),
       _ => {}
     }
     if self.sender.send(event).await.is_err() {
       log::debug!("nobody is listening to this host");
+    }
+  }
+
+  /// Moves `latest` to the newest reading that came, if all of them are saved. Else it stays, and the next connection
+  /// asks for the same time again.
+  async fn settle(&mut self) {
+    if self.is_watcher || self.sent.is_none() {
+      return;
+    }
+    let (answer, mut answers) = mpsc::unbounded_channel();
+    self.send(Event::AskingSaved(answer)).await;
+    let sent = self.sent.take();
+    if answers.recv().await.is_some() {
+      // An old reading would ask for history that is here already. One from the future only counts until somebody sets
+      // the clock of this computer right.
+      self.latest = self.latest.filter(|latest| agent::is_possible(*latest)).max(sent);
     }
   }
 }
@@ -195,12 +248,12 @@ impl Source {
     reporter.is_watcher = self.is_watcher;
     reporter.looks = self.looks;
     let mut pace = Pace::new(self.pace.take());
-    let mut delay = 2;
+    let mut pause = Pause::new();
     let mut ping_failures = 0;
-    let mut wrong_time_delay = 2;
     loop {
+      reporter.settle().await;
       pace.catch_up();
-      let started = Instant::now();
+      let (started, started_at) = (Instant::now(), mako_model::now());
       let result = match self.host.source() {
         SourceType::Agent => {
           let approval = (self.approval.as_ref(), &self.key);
@@ -254,19 +307,15 @@ impl Source {
       if stop.is_some() || reporter.sender.is_closed() {
         return;
       }
-      if std::mem::take(&mut reporter.connected) {
-        delay = 2;
-      }
-      if matches!(error, Error::WrongTime) {
-        // The host did connect, and a lie in each connection may not make Mako connect again and again at once.
-        if started.elapsed() >= STEADY {
-          wrong_time_delay = 2;
-        }
-        delay = wrong_time_delay;
-        wrong_time_delay = (delay * 2).min(30);
-      }
-      sleep(Duration::from_secs(delay)).await;
-      delay = (delay * 2).min(30);
+      // `Instant` can stand still while this computer sleeps, and a connection that a sleep ended is no trouble.
+      let by_clock = Duration::from_millis(mako_model::now().saturating_sub(started_at).max(0) as u64);
+      let lasted = match self.host.source() {
+        // These have no history that Mako could ask for again and again, or that could fill a longer gap.
+        SourceType::Local | SourceType::Ssh => STEADY,
+        _ => started.elapsed().max(by_clock),
+      };
+      let was_connected = std::mem::take(&mut reporter.connected);
+      sleep(pause.after(was_connected.then_some(lasted))).await;
     }
   }
 
@@ -291,6 +340,36 @@ mod tests {
     clock::LONG,
     truenas::stand_in::{Answer, KEY, NEWEST, OLDER, OWNER, StandIn as Nas},
   };
+
+  mod pause {
+    use super::*;
+
+    mod after {
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      const EARLY: Option<Duration> = Some(Duration::from_secs(59));
+
+      fn seconds<const N: usize>(pause: &mut Pause, ends: [Option<Duration>; N]) -> [u64; N] {
+        ends.map(|lasted| pause.after(lasted).as_secs())
+      }
+
+      #[test]
+      fn it_grows_while_connections_end_early_and_starts_anew_after_a_steady_one() {
+        let mut pause = Pause::new();
+        assert_eq!(seconds(&mut pause, [EARLY; 6]), [2, 4, 8, 16, 30, 30]);
+        assert_eq!(seconds(&mut pause, [Some(STEADY), EARLY, EARLY]), [2, 4, 8]);
+      }
+
+      #[test]
+      fn it_is_short_for_a_host_that_was_away_and_drops_its_first_connection() {
+        let mut pause = Pause::new();
+        let ends = [Some(STEADY), None, None, None, None, EARLY, EARLY];
+        assert_eq!(seconds(&mut pause, ends), [2, 4, 8, 16, 30, 4, 8]);
+      }
+    }
+  }
 
   mod reporter {
     use super::*;
@@ -602,10 +681,13 @@ mod tests {
     }
 
     mod run {
+      use futures_util::FutureExt;
+      use mako_model::Response;
       use pretty_assertions::assert_eq;
       use serde_json::json;
 
       use super::*;
+      use crate::clock;
 
       /// Runs a source until it loses the host, and returns the cause and whether it stopped.
       async fn lose(source: Source) -> (Cause, bool) {
@@ -627,6 +709,47 @@ mod tests {
           task.abort();
           return (cause, is_stopped);
         }
+      }
+
+      #[tokio::test(start_paused = true)]
+      async fn it_asks_for_saved_history_once_and_waits_longer_each_time() {
+        const HOUR: i64 = 3_600_000;
+        let _clock = clock::stop();
+        let agent = Agent::start("26.12.4", None).await;
+        // Its readings are older than its history, so only the history can move the start.
+        agent.script().lag = 2 * HOUR;
+        let first = mako_model::now() - 3 * HOUR;
+        let (sender, mut receiver) = mpsc::channel(MOST_EVENTS);
+        let source = Source::new(Target::new("box", &agent.address, SourceType::Agent)).with_latest(Some(first));
+        let task = tokio::spawn(source.run(sender));
+        let mut next = async || timeout(LONG, receiver.recv()).await.unwrap().unwrap();
+        let mut expected = vec![Some(first)];
+        for (round, (pause, is_saved)) in [(2, true), (4, false), (8, true), (16, true), (30, true), (30, true)]
+          .into_iter()
+          .enumerate()
+        {
+          while !matches!(next().await, Event::Snapshot(_)) {}
+          assert_eq!(agent.script().histories, expected);
+          let at = first + HOUR + (round as i64 + 1) * 60_000;
+          agent.whisper(&Response::History {
+            readings: vec![Reading::default().with_at(at - 1), Reading::default().with_at(at)],
+          });
+          agent.whisper_text("no message".into());
+          while !matches!(next().await, Event::Disconnected { .. }) {}
+          let ended = Instant::now();
+          tokio::time::advance(Duration::from_secs(pause - 1)).await;
+          assert!(next().now_or_never().is_none(), "it waits less than {pause} seconds");
+          tokio::time::advance(Duration::from_secs(1)).await;
+          let Event::AskingSaved(answer) = next().await else {
+            panic!("it does not ask what is saved");
+          };
+          assert_eq!(ended.elapsed().as_secs(), pause);
+          if is_saved {
+            answer.send(()).unwrap();
+          }
+          expected.push(if is_saved { Some(at) } else { expected[round] });
+        }
+        task.abort();
       }
 
       #[tokio::test]

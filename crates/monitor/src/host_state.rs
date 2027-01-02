@@ -552,6 +552,7 @@ impl HostState {
         }
       }
       Event::AskingKeyOwner(_)
+      | Event::AskingSaved(_)
       | Event::Changes {
         ..
       }

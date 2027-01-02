@@ -1135,8 +1135,13 @@ mod tests {
         }
       }
 
+      /// The next event, from a source whose readings are all saved.
       async fn event(&mut self) -> Event {
-        timeout(LONG, self.events.recv()).await.unwrap().unwrap()
+        let event = timeout(LONG, self.events.recv()).await.unwrap().unwrap();
+        if let Event::AskingSaved(answer) = &event {
+          answer.send(()).unwrap();
+        }
+        event
       }
 
       /// Waits until Mako has said these next, and nothing else.
