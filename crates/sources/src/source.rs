@@ -104,6 +104,9 @@ pub struct Reporter {
   sender: Sender<Event>,
   /// The newest reading that came since `latest` was set.
   sent: Option<i64>,
+  /// How far the clock of this computer was ahead of the one of the agent, each time that this grew, and what `latest`
+  /// was then. The gap grows from one to the next.
+  starts: Vec<(i64, Option<i64>)>,
 }
 
 impl Reporter {
@@ -115,6 +118,7 @@ impl Reporter {
       looks: Looks::default(),
       sender,
       sent: None,
+      starts: Vec::new(),
     }
   }
 
@@ -168,20 +172,47 @@ impl Reporter {
     }
   }
 
+  /// From when on an agent has to send its history, by the clock of this computer. That clock is ahead of the one of the
+  /// agent by `gap`, in milliseconds.
+  ///
+  /// When the gap is smaller than before, somebody set one of the two clocks. The readings since the gap grew can have
+  /// wrong times then, and hide that the true ones are missing. So this starts from before them.
+  pub fn since(&mut self, gap: i64) -> Option<i64> {
+    let far = mako_model::FARTHEST_AHEAD;
+    while let Some((_, start)) = self.starts.pop_if(|(before, _)| gap < before.saturating_sub(far)) {
+      self.latest = self.latest.min(start);
+    }
+    if self
+      .starts
+      .last()
+      .is_none_or(|(before, _)| gap > before.saturating_add(far))
+    {
+      self.starts.push((gap, self.latest));
+    }
+    self.latest.min(Some(mako_model::now()))
+  }
+
   /// Moves `latest` to the newest reading that came, if all of them are saved. Else it stays, and the next connection
-  /// asks for the same time again.
+  /// asks for the same time again. A time from the future came from a wrong clock, so the newest saved one before it
+  /// takes its place.
   async fn settle(&mut self) {
-    if self.is_watcher || self.sent.is_none() {
+    let is_possible = |at: &i64| agent::is_possible(*at);
+    if self.is_watcher || self.sent.is_none() && self.latest.as_ref().is_none_or(is_possible) {
       return;
     }
     let (answer, mut answers) = mpsc::unbounded_channel();
     self.send(Event::AskingSaved(answer)).await;
     let sent = self.sent.take();
-    if answers.recv().await.is_some() {
-      // An old reading would ask for history that is here already. One from the future only counts until somebody sets
-      // the clock of this computer right.
-      self.latest = self.latest.filter(|latest| agent::is_possible(*latest)).max(sent);
+    if let Some(saved) = answers.recv().await {
+      // An old reading would ask for history that is here already.
+      let newest = self.latest.max(sent);
+      self.latest = if newest.as_ref().is_none_or(is_possible) {
+        newest
+      } else {
+        saved
+      };
     }
+    self.latest = self.latest.filter(is_possible);
   }
 }
 
@@ -374,6 +405,25 @@ mod tests {
   mod reporter {
     use super::*;
 
+    const HOUR: i64 = 3_600_000;
+
+    /// Takes a reading from this time, and settles with this answer of whoever keeps the history.
+    async fn take(reporter: &mut Reporter, receiver: &mut mpsc::Receiver<Event>, at: i64, answer: Option<Option<i64>>) {
+      let snapshot = mako_model::Snapshot::default().with_at(at);
+      reporter.send(Event::Snapshot(Box::new(snapshot))).await;
+      let listen = async {
+        loop {
+          if let Event::AskingSaved(asked) = receiver.recv().await.unwrap() {
+            if let Some(saved) = answer {
+              asked.send(saved).unwrap();
+            }
+            break;
+          }
+        }
+      };
+      tokio::join!(reporter.settle(), listen);
+    }
+
     mod send {
       use super::*;
 
@@ -394,6 +444,51 @@ mod tests {
         for at in 3..6 {
           reporter.send(Event::Looked(at)).await;
         }
+      }
+    }
+
+    mod settle {
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      #[tokio::test]
+      async fn it_keeps_no_time_from_the_future() {
+        let now = mako_model::now();
+        for (answer, expected) in [(Some(Some(now - HOUR)), Some(now - HOUR)), (None, None)] {
+          let (sender, mut receiver) = mpsc::channel(MOST_EVENTS);
+          let mut reporter = Reporter::new(sender, Some(now + HOUR));
+          take(&mut reporter, &mut receiver, now + 2 * HOUR, answer).await;
+          assert_eq!(reporter.latest, expected);
+        }
+      }
+    }
+
+    mod since {
+      use pretty_assertions::assert_eq;
+
+      use super::*;
+
+      #[tokio::test]
+      async fn it_starts_at_the_last_true_reading_after_a_clock_that_was_an_hour_ahead() {
+        let (sender, mut receiver) = mpsc::channel(MOST_EVENTS);
+        let now = mako_model::now();
+        let (first, last_true) = (now - 9 * HOUR, now - 3 * HOUR);
+        let mut reporter = Reporter::new(sender, Some(first));
+        assert_eq!(reporter.since(0), Some(first));
+        take(&mut reporter, &mut receiver, last_true, Some(Some(last_true))).await;
+        assert_eq!(reporter.since(HOUR), Some(last_true));
+        // The newest saved reading before the future also has a wrong time.
+        take(&mut reporter, &mut receiver, now + HOUR, Some(Some(now - 1000))).await;
+        for _ in 0..2 {
+          // The second time no reading came on the connection before.
+          assert_eq!(reporter.since(0), Some(last_true));
+        }
+        take(&mut reporter, &mut receiver, now, Some(Some(now))).await;
+        assert_eq!(reporter.since(0), Some(now));
+        // A reading can be a little ahead, and the next request still asks for nothing from the future.
+        take(&mut reporter, &mut receiver, now + 200_000, Some(Some(now))).await;
+        assert!(reporter.since(0) <= Some(mako_model::now()));
       }
     }
   }
@@ -745,11 +840,41 @@ mod tests {
           };
           assert_eq!(ended.elapsed().as_secs(), pause);
           if is_saved {
-            answer.send(()).unwrap();
+            answer.send(None).unwrap();
           }
           expected.push(if is_saved { Some(at) } else { expected[round] });
         }
         task.abort();
+      }
+
+      #[tokio::test]
+      async fn it_asks_for_all_since_a_clock_went_ahead_once_it_is_right() {
+        const HOUR: i64 = 3_600_000;
+        let agent = Agent::start("26.12.4", None).await;
+        // As an agent looks to a computer whose clock is an hour ahead.
+        agent.script().clock = -HOUR;
+        let first = mako_model::now() - 3 * HOUR;
+        let (sender, mut receiver) = mpsc::channel(MOST_EVENTS);
+        let source = Source::new(Target::new("box", &agent.address, SourceType::Agent)).with_latest(Some(first));
+        let task = tokio::spawn(source.run(sender));
+        for connections in 1..=3 {
+          loop {
+            match timeout(LONG, receiver.recv()).await.unwrap().unwrap() {
+              Event::AskingSaved(answer) => answer.send(Some(mako_model::now())).unwrap(),
+              Event::Snapshot(_) => break,
+              _ => {}
+            }
+          }
+          assert_eq!(agent.script().histories.len(), connections);
+          agent.script().clock = 0;
+          agent.hang_up();
+        }
+        task.abort();
+        let histories = agent.script().histories.clone();
+        // The two clocks are read a moment apart.
+        assert!((histories[0].unwrap() - (first - HOUR)).abs() < 60_000, "{histories:?}");
+        assert_eq!(histories[1], Some(first));
+        assert!(histories[2] > Some(first + 2 * HOUR), "{histories:?}");
       }
 
       #[tokio::test]

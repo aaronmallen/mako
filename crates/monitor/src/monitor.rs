@@ -930,9 +930,12 @@ impl Monitor {
             }
             Event::AskingSaved(answer) => {
               if std::mem::replace(&mut is_all_saved, true) {
-                let _ = answer.send(());
+                tokio::task::block_in_place(|| store.latest(&name)).map(|latest| {
+                  let _ = answer.send(latest);
+                })
+              } else {
+                Ok(())
               }
-              Ok(())
             }
             Event::KeyOwner(owner) => {
               if let Err(error) = tokio::task::block_in_place(|| save_owner(&file, &settings, &name, owner)) {

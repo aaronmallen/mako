@@ -129,7 +129,7 @@ pub async fn run(
     // No reading is newer than this, so the agent has none to send.
     Some(i64::MAX)
   } else {
-    reporter.latest().map(|latest| latest.saturating_sub(behind))
+    reporter.since(behind).map(|since| since.saturating_sub(behind))
   };
   // An older agent does not say its shortest time, and knows no `Pace`.
   let shortest = shortest.filter(|shortest| interval.is_none() && *shortest < SECOND);
@@ -1139,7 +1139,7 @@ mod tests {
       async fn event(&mut self) -> Event {
         let event = timeout(LONG, self.events.recv()).await.unwrap().unwrap();
         if let Event::AskingSaved(answer) = &event {
-          answer.send(()).unwrap();
+          answer.send(None).unwrap();
         }
         event
       }
