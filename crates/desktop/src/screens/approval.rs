@@ -34,6 +34,9 @@ use crate::{
 const HOLD: &str = "Mako sends this agent nothing that needs approval, takes no docs from it, and does not tell it who it \
                     is. The basics still show.";
 
+const OLD_TLS: &str = "Approval needs TLS 1.3, and this connection uses an older version. Agents use 1.3 by themselves, so \
+                       something in between, such as a proxy, may answer for the agent. Connect to the agent without it.";
+
 /// What the user does with approvals on Servers and on the page of a host.
 #[derive(Default)]
 pub struct Approvals {
@@ -544,6 +547,7 @@ impl Mako {
             "This agent is too old for approval.".into(),
             self.update_first(place, host),
           ],
+          Offering::OldTls => vec![OLD_TLS.into()],
           Offering::Unavailable => {
             vec!["This agent cannot offer approval now. The log of the agent on the host has the reason.".into()]
           }
@@ -728,6 +732,10 @@ impl Mako {
               "This agent is also too old for approval ({version}). Asking again has to wait for its update."
             )));
           }
+          Offering::OldTls => {
+            lines.push(find_out.into());
+            lines.push(Line::Warning(OLD_TLS.into()));
+          }
           Offering::Unavailable => {
             lines.push(find_out.into());
             lines.push(Line::Warning(
@@ -792,6 +800,11 @@ impl Mako {
           Line::Text(format!("It went back to {version}, which knows no approval.")),
           self.update_first(place, host),
         ],
+      ),
+      LostApproval::OldTls => View::new(
+        Tone::Warn,
+        "This connection is too old for approval",
+        vec![OLD_TLS.into()],
       ),
       LostApproval::Unavailable => View::new(
         Tone::Warn,

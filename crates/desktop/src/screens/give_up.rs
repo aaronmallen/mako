@@ -439,6 +439,7 @@ fn why_it_stays(host: &HostState) -> &'static str {
       LostApproval::NoKey => "Mako’s key is gone",
       LostApproval::NotListed => "the agent could not save that it took this Mako off its list",
       LostApproval::OldAgent => "the agent is too old",
+      LostApproval::OldTls => "the connection uses a TLS older than 1.3",
       LostApproval::Unavailable => "the agent cannot offer approval now",
     },
     _ if matches!(host.status(), Status::Restarting(_)) => "the host restarts",

@@ -326,7 +326,10 @@ impl Mako {
   pub(super) fn can_ask_approval(&self, host: &HostState) -> bool {
     let is_lost = match host.approval() {
       Some(Approval::Never) => true,
-      Some(Approval::Lost(lost)) => !matches!(lost, LostApproval::OldAgent | LostApproval::Unavailable),
+      Some(Approval::Lost(lost)) => !matches!(
+        lost,
+        LostApproval::OldAgent | LostApproval::OldTls | LostApproval::Unavailable
+      ),
       Some(Approval::NotKnown) => host.gave_no_answer(),
       Some(Approval::Approved) | None => false,
     };

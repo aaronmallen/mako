@@ -25,8 +25,9 @@ pub enum Event {
     protected: ProtectedRequests,
     version: String,
   },
-  /// Where the approval of an agent stands. It comes only for a host that a `KnownAgent` is saved with. One about the
-  /// certificate comes before `Agent`, and the others once Mako knows them.
+  /// Where the approval of an agent stands. It comes only for a host that a `KnownAgent` is saved with, except for
+  /// `OldTls`, which also keeps a host from its first approval. One about the certificate comes before `Agent`, and the
+  /// others once Mako knows them.
   Approval(Approval),
   /// Mako is about to send a key the old way to learn who owns it. The source waits until the listener has saved that
   /// and says so here, and sends nothing if the listener drops this instead.

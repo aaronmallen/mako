@@ -201,14 +201,17 @@ impl Session {
   }
 
   /// Takes what the agent offers, and gives what is in the way of the approval already. Otherwise it asks for the key.
+  /// An old TLS is in the way of a first approval too, and of one by another agent.
   pub fn greet(&mut self, offer: Option<Offer>, key: &AskKey) -> Option<Approval> {
     self.offer = offer;
+    if offer == Some(Offer::Offered) && self.connection.is_none() {
+      return Some(Approval::OldTls);
+    }
     self.known.as_ref()?;
     match offer {
       _ if self.is_other_agent() => None,
       None => Some(Approval::OldAgent),
       Some(Offer::Unavailable) => Some(Approval::NotOffered),
-      Some(Offer::Offered) if self.connection.is_none() => Some(Approval::OldTls),
       Some(Offer::Offered) => {
         self.key = Some(key.start());
         None
@@ -603,6 +606,25 @@ mod tests {
         assert_eq!(lab.approval().await, Approval::OldTls);
         lab.snapshot().await;
         assert!(!lab.heard().contains("prove"));
+        assert_eq!(*lab.asked.lock().unwrap(), 0);
+      }
+
+      #[tokio::test]
+      async fn it_says_that_the_tls_is_old_without_an_approval_and_after_another_certificate() {
+        let mut lab = Lab::new().await;
+        lab.agent.script().is_old_tls = true;
+        lab.run_with(None, || Err(KeyMissing::None));
+        assert_eq!(lab.approval().await, Approval::OldTls);
+        lab.agent.script().offer = None;
+        lab.agent.hang_up();
+        lab.snapshot().await;
+        lab.agent.script().offer = Some(Offer::Offered);
+        lab.run_with_key();
+        assert_eq!(lab.approval().await, Approval::OldTls);
+        lab.agent.change_certificate();
+        lab.agent.hang_up();
+        assert!(matches!(lab.approval().await, Approval::CertificateChanged { .. }));
+        assert_eq!(lab.approval().await, Approval::OldTls);
         assert_eq!(*lab.asked.lock().unwrap(), 0);
       }
 

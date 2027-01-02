@@ -346,6 +346,42 @@ fn it_opens_and_closes_the_box() {
 }
 
 #[test]
+fn it_says_when_the_tls_of_a_connection_is_too_old() {
+  let old = || Event::Approval(Heard::OldTls);
+  let hosts = vec![
+    agent("new", false, VERSION, OFFERED, &[old()]),
+    agent("known", true, VERSION, OFFERED, &[old()]),
+    agent("cert", true, VERSION, OFFERED, &[certificate_changed(), old()]),
+    agent(
+      "no-offer",
+      true,
+      VERSION,
+      Some(Offer::Unavailable),
+      &[Event::Approval(Heard::NotOffered)],
+    ),
+  ];
+  let mut stage = Stage::with_size(1360.0, 2400.0, hosts);
+  stage.press(&["s"]);
+  stage.click("approval line new");
+  let why = "Approval needs TLS 1.3, and this connection uses an older version.";
+  let folder = "Two agents share one folder";
+  for (name, title) in [
+    ("new", "Not approved"),
+    ("known", "This connection is too old for approval"),
+    ("cert", "Approval on hold: the certificate changed"),
+  ] {
+    assert_eq!(stage.line(name), Some(line(name, title)));
+    let words = stage.details("servers", name).unwrap();
+    assert!(words.contains(why) && !words.contains(folder), "{words}");
+    let ask = stage.find(format!("servers: ask {name}"));
+    assert!(ask.is_none_or(|ask| ask.disabled() == Some(true)), "{name}");
+  }
+  let words = stage.details("servers", "no-offer").unwrap();
+  assert!(words.contains(folder) && !words.contains(why), "{words}");
+  stage.save("approvals-old-tls");
+}
+
+#[test]
 fn it_says_how_each_approval_stands() {
   let mut stage = stage(1360.0);
   let hold = |more: &str| {

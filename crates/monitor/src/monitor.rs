@@ -5213,7 +5213,15 @@ pub mod tests {
         agent.script().offer = Some(Offer::Unavailable);
         agent.hang_up();
         lab.until_lost("box", LostApproval::Unavailable);
-        agent.script().offer = Some(Offer::Offered);
+        {
+          let mut script = agent.script();
+          script.is_old_tls = true;
+          script.offer = Some(Offer::Offered);
+        }
+        agent.hang_up();
+        lab.until_lost("box", LostApproval::OldTls);
+        assert_eq!(lab.state("box").offering(), Offering::OldTls);
+        agent.script().is_old_tls = false;
         agent.hang_up();
         lab.until_approved("box", &again);
       }

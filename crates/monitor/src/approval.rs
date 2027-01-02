@@ -36,6 +36,8 @@ pub enum Details {
 pub struct Link {
   /// Whether the agent guards the details, once it has greeted Mako.
   guards: Option<bool>,
+  /// Whether its TLS is too old for approval.
+  is_old_tls: bool,
   offer: Option<Option<Offer>>,
   requests: ProtectedRequests,
   said: Option<Heard>,
@@ -73,7 +75,11 @@ impl Link {
   }
 
   pub fn hear(&mut self, approval: &Heard) {
-    self.said = Some(approval.clone());
+    self.is_old_tls = *approval == Heard::OldTls;
+    // The other certificate says more, and came first.
+    if !self.is_old_tls || !matches!(self.said, Some(Heard::CertificateChanged { .. })) {
+      self.said = Some(approval.clone());
+    }
   }
 
   /// Takes in that the agent has just taken the approval off its list.
@@ -91,11 +97,12 @@ impl Link {
   }
 
   pub const fn offering(&self) -> Offering {
-    match (&self.said, self.offer) {
-      (_, None) => Offering::NotHeard,
-      (_, Some(None)) => Offering::OldAgent,
-      (Some(Heard::OldTls), _) | (_, Some(Some(Offer::Unavailable))) => Offering::Unavailable,
-      (_, Some(Some(Offer::Offered))) => Offering::Offered,
+    match self.offer {
+      None => Offering::NotHeard,
+      Some(None) => Offering::OldAgent,
+      Some(Some(Offer::Unavailable)) => Offering::Unavailable,
+      Some(Some(Offer::Offered)) if self.is_old_tls => Offering::OldTls,
+      Some(Some(Offer::Offered)) => Offering::Offered,
     }
   }
 
@@ -123,8 +130,9 @@ impl Link {
       Heard::KeyMissing(KeyMissing::Other) => LostApproval::AnotherKey,
       Heard::NoAnswer => return Approval::NotKnown,
       Heard::NotApproved => LostApproval::NotListed,
-      Heard::NotOffered | Heard::OldTls => LostApproval::Unavailable,
+      Heard::NotOffered => LostApproval::Unavailable,
       Heard::OldAgent => LostApproval::OldAgent,
+      Heard::OldTls => LostApproval::OldTls,
     })
   }
 }
@@ -148,6 +156,8 @@ pub enum LostApproval {
   NotListed,
   /// The agent is older than approval.
   OldAgent,
+  /// The connection uses a TLS older than 1.3, which nothing can tie a proof to.
+  OldTls,
   /// The agent knows approval and cannot offer it now.
   Unavailable,
 }
@@ -160,6 +170,8 @@ pub enum Offering {
   Offered,
   /// The agent is too old for approval.
   OldAgent,
+  /// The agent offers approval, and the connection uses a TLS that is too old for it.
+  OldTls,
   /// The agent knows approval and cannot offer it now.
   Unavailable,
 }
